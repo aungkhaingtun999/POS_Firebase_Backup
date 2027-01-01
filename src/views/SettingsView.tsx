@@ -61,12 +61,14 @@ import type {
   SessionSecurityPolicy,
   StockMethod,
   StoreSettings,
+  TenantLicense,
   UserSessionLock,
   Warehouse,
 } from '../types/erp';
 
 interface SettingsViewProps {
   store: StoreSettings;
+  license?: TenantLicense | null;
   warehouses: Warehouse[];
   isStoreOwner?: boolean;
   canManageWarehouses?: boolean;
@@ -97,6 +99,7 @@ const QR_METHODS: PaymentMethod[] = ['kbzpay', 'wavepay', 'ayapay', 'cbpay', 'mm
 
 export function SettingsView({
   store,
+  license = null,
   warehouses,
   isStoreOwner = false,
   canManageWarehouses,
@@ -357,7 +360,13 @@ export function SettingsView({
 
   return (
     <div className="space-y-6 max-w-4xl">
-      <BusinessModeCard store={store} lang={store.language ?? language} onSaved={onSaved} />
+      <BusinessModeCard
+        store={store}
+        license={license}
+        isStoreOwner={isStoreOwner}
+        lang={store.language ?? language}
+        onSaved={onSaved}
+      />
       <form onSubmit={handleSave} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>

@@ -39,18 +39,29 @@ export interface PaymentAccountConfig {
   accountNo: string;
 }
 
-export type BusinessType = 'retail' | 'restaurant';
+export type BusinessType = 'retail' | 'restaurant' | 'hybrid' | 'wholesale';
 
 export interface StoreFeatureFlags {
+  // Core business mode toggles (Owner-controlled)
+  retail: boolean;
+  restaurant: boolean;
+  wholesale: boolean;
+  // Restaurant capabilities (canonical keys)
+  tableManagement: boolean;
+  kitchenDisplay: boolean;
+  modifiers: boolean;
+  recipes: boolean;
+  tips: boolean;
+  splitBill: boolean;
+  courseFiring: boolean;
+  qrOrdering: boolean;
+  // Retail/wholesale capabilities
   variants: boolean;
   barcodeScan: boolean;
-  menuModifiers: boolean;
-  tableManagement: boolean;
+  // Legacy aliases kept synced for existing views
   kds: boolean;
-  courseFiring: boolean;
+  menuModifiers: boolean;
   splitBillAndTips: boolean;
-  recipes: boolean;
-  qrOrdering: boolean;
 }
 
 export interface StoreSettings {
@@ -712,6 +723,8 @@ export interface TenantLicense {
   maxUsers: number;
   expiresAtMs: number;
   syncEnabled?: boolean;
+  businessType?: BusinessType;
+  enabledFeatures?: Partial<StoreFeatureFlags>;
   contactPhone?: string;
   note?: string;
   monthlySalesVolumeMmk?: number;

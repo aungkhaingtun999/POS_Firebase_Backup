@@ -335,8 +335,8 @@ export function getDefaultRoute(
 ): AppRoute {
   if (role === 'kitchen' && canAccessRoute('kitchen', role, perms, store)) return 'kitchen';
   if (role === 'waiter' && canAccessRoute('tables', role, perms, store)) return 'tables';
-  if (role === 'cashier' && perms.pos) return 'pos';
-  if (role === 'warehouse' && perms.inventory) return 'inventory';
+  if (role === 'cashier' && canAccessRoute('pos', role, perms, store)) return 'pos';
+  if (role === 'warehouse' && canAccessRoute('inventory', role, perms, store)) return 'inventory';
   return 'dashboard';
 }
 

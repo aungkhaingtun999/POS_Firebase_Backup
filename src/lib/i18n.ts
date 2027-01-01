@@ -57,6 +57,7 @@ type TranslationKey =
   | 'pos.clearCart'
   | 'pos.retail'
   | 'pos.wholesale'
+  | 'pos.restaurant'
   | 'pos.walkIn'
   | 'pos.cashReceived'
   | 'pos.change'
@@ -129,6 +130,7 @@ const dict: Record<LanguageCode, Record<TranslationKey, string>> = {
     'pos.clearCart': 'Clear',
     'pos.retail': 'Retail',
     'pos.wholesale': 'Wholesale',
+    'pos.restaurant': 'Restaurant',
     'pos.walkIn': 'Walk-in Customer',
     'pos.cashReceived': 'Cash Received',
     'pos.change': 'Change Due',
@@ -200,6 +202,7 @@ const dict: Record<LanguageCode, Record<TranslationKey, string>> = {
     'pos.clearCart': 'ရှင်းမည်',
     'pos.retail': 'လက်လီ',
     'pos.wholesale': 'လက်ကား',
+    'pos.restaurant': 'စားသောက်ဆိုင်',
     'pos.walkIn': 'လမ်းကြုံဖောက်သည်',
     'pos.cashReceived': 'လက်ခံငွေ',
     'pos.change': 'ပြန်အမ်းငွေ',

@@ -38,9 +38,15 @@ import {
   type TenantEmailLockRecord,
 } from '../lib/tenantEmail';
 import { STORE_BACKUP_COLLECTIONS, type BackupProgress } from './backupService';
+import {
+  buildEnabledFeaturesPayload,
+  isValidBusinessType,
+} from '../lib/businessMode';
 import type {
+  BusinessType,
   SignupRequest,
   SignupRequestStatus,
+  StoreFeatureFlags,
   SubscriptionPlan,
   SubscriptionStatus,
   TenantLicense,
@@ -234,6 +240,8 @@ export interface SaveTenantLicenseInput {
   maxUsers: number;
   expiresAtMs: number;
   syncEnabled?: boolean;
+  businessType?: BusinessType;
+  enabledFeatures?: Partial<StoreFeatureFlags>;
   contactPhone?: string;
   note?: string;
 }
@@ -302,6 +310,16 @@ export async function saveTenantLicense(input: SaveTenantLicenseInput): Promise<
       base.syncEnabled = Boolean(input.syncEnabled);
     } else if (!input.isEdit) {
       base.syncEnabled = false;
+    }
+    if (input.businessType !== undefined && isValidBusinessType(input.businessType)) {
+      base.businessType = input.businessType;
+      base.enabledFeatures = buildEnabledFeaturesPayload(
+        input.businessType,
+        input.enabledFeatures,
+      );
+    } else if (!input.isEdit) {
+      base.businessType = 'retail';
+      base.enabledFeatures = buildEnabledFeaturesPayload('retail');
     }
     if (input.contactPhone !== undefined) {
       base.contactPhone = input.contactPhone.trim().slice(0, 40);

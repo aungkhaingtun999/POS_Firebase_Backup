@@ -431,7 +431,7 @@ export async function appendItemsToKitchenOrder(
   newLines: NewOrderLineInput[],
   store: StoreSettings,
   fireImmediately = true,
-): Promise<void> {
+): Promise<KitchenOrderItem[]> {
   const cleanStoreId = assertTenantScope(storeId);
   const nowMs = Date.now();
   const added: KitchenOrderItem[] = newLines.map((line) =>
@@ -481,6 +481,7 @@ export async function appendItemsToKitchenOrder(
       }),
       `Add items to ${order.orderNo}`,
     );
+    return added;
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, ref.path);
   }

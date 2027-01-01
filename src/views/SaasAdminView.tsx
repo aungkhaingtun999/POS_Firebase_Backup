@@ -118,9 +118,19 @@ import {
 import { generatePermanentStoreId } from '../lib/tenantEmail';
 import { adminReleaseUserSession } from '../services/sessionService';
 import { DEFAULT_SESSION_POLICY } from '../lib/sessionPolicy';
+import {
+  BUSINESS_MODE_META,
+  BUSINESS_MODE_ORDER,
+  DEFAULT_FEATURES_BY_MODE,
+  FEATURE_FLAG_LIST,
+  buildEnabledFeaturesPayload,
+  isValidBusinessType,
+} from '../lib/businessMode';
 import type {
+  BusinessType,
   SessionSecurityPolicy,
   SignupRequest,
+  StoreFeatureFlags,
   SubscriptionPlan,
   SubscriptionStatus,
   TenantLicense,
@@ -216,6 +226,10 @@ export function SaasAdminView({
   const [maxUsers, setMaxUsers] = useState('5');
   const [expiryDate, setExpiryDate] = useState(msToDateInput(Date.now() + 30 * 86400000));
   const [syncEnabled, setSyncEnabled] = useState(false);
+  const [businessType, setBusinessType] = useState<BusinessType>('retail');
+  const [enabledFeatures, setEnabledFeatures] = useState<StoreFeatureFlags>(() => ({
+    ...DEFAULT_FEATURES_BY_MODE.retail,
+  }));
   const [copiedStoreId, setCopiedStoreId] = useState(false);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
@@ -796,6 +810,8 @@ export function SaasAdminView({
     setMaxUsers(String(activePlans.starter.maxUsers));
     setExpiryDate(msToDateInput(Date.now() + (activePlans.starter.durationDays ?? 30) * 86400000));
     setSyncEnabled(false);
+    setBusinessType('retail');
+    setEnabledFeatures({ ...DEFAULT_FEATURES_BY_MODE.retail });
     setNote('');
     setErrorMsg('');
     setFormOpen(true);
@@ -824,6 +840,8 @@ export function SaasAdminView({
     const days = activePlans[presetPlan].durationDays ?? (presetPlan === 'trial' ? 14 : 30);
     setExpiryDate(msToDateInput(Date.now() + days * 86400000));
     setSyncEnabled(false);
+    setBusinessType('retail');
+    setEnabledFeatures({ ...DEFAULT_FEATURES_BY_MODE.retail });
     setNote('');
     setErrorMsg('');
     setFormOpen(true);
@@ -902,6 +920,11 @@ export function SaasAdminView({
     setMaxUsers(String(lic.maxUsers));
     setExpiryDate(msToDateInput(lic.expiresAtMs));
     setSyncEnabled(lic.syncEnabled === true);
+    const licMode: BusinessType = isValidBusinessType(lic.businessType)
+      ? lic.businessType
+      : 'retail';
+    setBusinessType(licMode);
+    setEnabledFeatures(buildEnabledFeaturesPayload(licMode, lic.enabledFeatures));
     setNote(lic.note ?? '');
     setErrorMsg('');
     setFormOpen(true);
@@ -945,12 +968,15 @@ export function SaasAdminView({
     const safeExpMs = Number.isFinite(expMs) ? expMs : Date.now() + 30 * 86400000;
 
     if (editing) {
-      const beforeSummary = `plan=${editing.plan}, status=${editing.status}, sync=${editing.syncEnabled === true ? 'on' : 'off'}, fee=${editing.monthlyFee}, maxSKU=${editing.maxProducts}, exp=${formatDateShort(editing.expiresAtMs)}`;
-      const afterSummary = `plan=${plan}, status=${status}, sync=${syncEnabled ? 'on' : 'off'}, fee=${Number(monthlyFee) || 0}, maxSKU=${Number(maxProducts) || 200}, exp=${formatDateShort(safeExpMs)}`;
+      const prevMode: BusinessType = isValidBusinessType(editing.businessType)
+        ? editing.businessType
+        : 'retail';
+      const beforeSummary = `plan=${editing.plan}, mode=${prevMode}, status=${editing.status}, sync=${editing.syncEnabled === true ? 'on' : 'off'}, fee=${editing.monthlyFee}, maxSKU=${editing.maxProducts}, exp=${formatDateShort(editing.expiresAtMs)}`;
+      const afterSummary = `plan=${plan}, mode=${businessType}, status=${status}, sync=${syncEnabled ? 'on' : 'off'}, fee=${Number(monthlyFee) || 0}, maxSKU=${Number(maxProducts) || 200}, exp=${formatDateShort(safeExpMs)}`;
       const check = await confirmAction({
         severity: 'critical',
         title: `Update Tenant License: ${editing.storeName}`,
-        description: 'Modifying subscription plan, limits, cloud sync permission, status, or expiry date immediately affects live tenant access and billing.',
+        description: 'Modifying subscription plan, business mode, limits, cloud sync permission, status, or expiry date immediately affects live tenant access and billing.',
         target: `${editing.storeName} (${editing.storeId})`,
         action: 'SAAS_UPDATE_LICENSE',
         entity: 'tenantLicense',
@@ -978,6 +1004,8 @@ export function SaasAdminView({
         maxUsers: Number(maxUsers) || 3,
         expiresAtMs: safeExpMs,
         syncEnabled,
+        businessType,
+        enabledFeatures: buildEnabledFeaturesPayload(businessType, enabledFeatures),
         contactPhone,
         note,
       });
@@ -2145,6 +2173,7 @@ export function SaasAdminView({
                 <tr>
                   <th className="text-left px-4 py-2.5 font-medium">Store / Renter</th>
                   <th className="text-left px-4 py-2.5 font-medium">Plan</th>
+                  <th className="text-left px-3 py-2.5 font-medium">Mode</th>
                   <th className="text-right px-4 py-2.5 font-medium">Monthly Fee</th>
                   <th className="text-right px-4 py-2.5 font-medium">Limits (SKU / Staff)</th>
                   <th className="text-left px-4 py-2.5 font-medium">Expiry Date</th>
@@ -2158,7 +2187,7 @@ export function SaasAdminView({
               <tbody className="divide-y divide-slate-100">
                 {filteredLicenses.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
+                    <td colSpan={9} className="px-4 py-12 text-center text-slate-400">
                       No rented tenant stores match the current filter. When a new business owner signs in with Google, they automatically get a 14-day local trial and appear here for your approval.
                     </td>
                   </tr>
@@ -2168,6 +2197,10 @@ export function SaasAdminView({
                     const days = daysUntilExpiry(lic.expiresAtMs);
                     const isSyncOn = lic.syncEnabled === true;
                     const isTrialTenant = lic.plan === 'trial' || lic.status === 'trial';
+                    const licMode: BusinessType = isValidBusinessType(lic.businessType)
+                      ? lic.businessType
+                      : 'retail';
+                    const modeMeta = BUSINESS_MODE_META[licMode];
                     return (
                       <tr key={lic.storeId} className="group hover:bg-slate-50">
                         <td className="px-4 py-3">
@@ -2179,6 +2212,13 @@ export function SaasAdminView({
                         </td>
                         <td className="px-4 py-3 font-medium text-slate-800">
                           {activePlans[lic.plan]?.label ?? lic.plan}
+                        </td>
+                        <td className="px-3 py-3">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 text-[10px] font-semibold rounded border whitespace-nowrap ${modeMeta.badgeClass}`}
+                          >
+                            {modeMeta.shortLabel}
+                          </span>
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800">
                           {formatMoney(lic.monthlyFee, 'MMK')}
@@ -2848,6 +2888,76 @@ export function SaasAdminView({
                     </p>
                   </div>
                 </label>
+              </div>
+              <div className="sm:col-span-2 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900">Business Mode (Owner Controlled)</div>
+                    <p className="text-[11px] text-slate-500">
+                      Controls which POS modes, sidebar menus, routes, and Firestore collections are enabled for this tenant. Cashiers and staff cannot change this.
+                    </p>
+                  </div>
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 text-[10px] font-semibold rounded border whitespace-nowrap ${BUSINESS_MODE_META[businessType].badgeClass}`}
+                  >
+                    {BUSINESS_MODE_META[businessType].label}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {BUSINESS_MODE_ORDER.map((modeId) => {
+                    const meta = BUSINESS_MODE_META[modeId];
+                    const active = businessType === modeId;
+                    return (
+                      <button
+                        key={modeId}
+                        type="button"
+                        onClick={() => {
+                          setBusinessType(modeId);
+                          setEnabledFeatures({ ...DEFAULT_FEATURES_BY_MODE[modeId] });
+                        }}
+                        className={`p-2 text-left rounded-lg border-2 transition-colors cursor-pointer ${
+                          active
+                            ? 'border-teal-700 bg-teal-50 text-teal-950'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="font-semibold text-[11px]">{meta.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <details className="pt-1">
+                  <summary className="text-[11px] font-medium text-teal-800 cursor-pointer select-none">
+                    Customize Enabled Features ({FEATURE_FLAG_LIST.filter((f) => enabledFeatures[f.key]).length}/{FEATURE_FLAG_LIST.length})
+                  </summary>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2">
+                    {FEATURE_FLAG_LIST.map((flag) => (
+                      <label
+                        key={flag.key}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white border border-slate-200 rounded cursor-pointer"
+                      >
+                        <span className="text-[11px] text-slate-800">{flag.label}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(enabledFeatures[flag.key])}
+                          onChange={() =>
+                            setEnabledFeatures((prev) => {
+                              const nextVal = !prev[flag.key];
+                              const next: StoreFeatureFlags = { ...prev, [flag.key]: nextVal };
+                              if (flag.key === 'kitchenDisplay') next.kds = nextVal;
+                              if (flag.key === 'modifiers') next.menuModifiers = nextVal;
+                              if (flag.key === 'tips' || flag.key === 'splitBill') {
+                                next.splitBillAndTips = Boolean(next.tips || next.splitBill);
+                              }
+                              return next;
+                            })
+                          }
+                          className="h-3.5 w-3.5 accent-teal-700 shrink-0"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </details>
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-slate-600 mb-1">Note</label>

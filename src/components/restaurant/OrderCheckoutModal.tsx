@@ -24,6 +24,9 @@ interface OrderCheckoutModalProps {
   actorName?: string;
   actorEmail?: string;
   allowSplitAndTips: boolean;
+  initialDiscountAmount?: number;
+  initialServiceChargePct?: number;
+  initialTipAmount?: number;
   onClose: () => void;
   onSettled: (result: { sale: Sale; fullyPaid: boolean }) => void;
 }
@@ -47,6 +50,9 @@ export function OrderCheckoutModal({
   actorName,
   actorEmail,
   allowSplitAndTips,
+  initialDiscountAmount,
+  initialServiceChargePct,
+  initialTipAmount,
   onClose,
   onSettled,
 }: OrderCheckoutModalProps) {
@@ -54,11 +60,13 @@ export function OrderCheckoutModal({
   const [splitMode, setSplitMode] = useState<'none' | 'by_item' | 'by_amount'>('none');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [paymentRef, setPaymentRef] = useState('');
-  const [discountAmount, setDiscountAmount] = useState(order.discountAmount || 0);
-  const [serviceChargePct, setServiceChargePct] = useState(
-    order.serviceChargePct ?? store.serviceChargePct ?? 0,
+  const [discountAmount, setDiscountAmount] = useState(
+    initialDiscountAmount ?? order.discountAmount ?? 0,
   );
-  const [tipAmount, setTipAmount] = useState(0);
+  const [serviceChargePct, setServiceChargePct] = useState(
+    initialServiceChargePct ?? order.serviceChargePct ?? store.serviceChargePct ?? 0,
+  );
+  const [tipAmount, setTipAmount] = useState(initialTipAmount ?? 0);
   const [cashReceived, setCashReceived] = useState<string>('');
   const [splitWays, setSplitWays] = useState(2);
   const [customAmount, setCustomAmount] = useState<string>('');

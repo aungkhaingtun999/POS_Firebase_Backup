@@ -24,6 +24,7 @@ import {
   Smartphone,
   Store,
   Trash2,
+  UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -37,6 +38,7 @@ import {
   type RecentRemoteScan,
 } from '../components/PhoneScannerPairModal';
 import { ProductImage } from '../components/ProductImage';
+import { PosRestaurantMode } from '../components/restaurant/PosRestaurantMode';
 import {
   getPaymentProvider,
   resolvePaymentConfig,
@@ -79,6 +81,7 @@ import {
   type HotkeyHandlerMap,
 } from '../lib/hotkeys';
 import { t } from '../lib/i18n';
+import { getEnabledPosModes } from '../lib/businessMode';
 import {
   makeClientSaleId,
   sendSaleToLanHost,
@@ -111,11 +114,13 @@ import type {
   Customer,
   CustomerDisplayItem,
   FifoLot,
+  KitchenOrder,
   LanguageCode,
   PaymentMethod,
   PricingRule,
   PricingTier,
   Product,
+  RestaurantTable,
   Sale,
   SinglePaymentMethod,
   SplitPaymentPart,
@@ -154,6 +159,13 @@ interface PosViewProps {
   onNavigateSales?: () => void;
   openConflictCount?: number;
   onOpenSyncConflicts?: () => void;
+  restaurantTables?: RestaurantTable[];
+  kitchenOrders?: KitchenOrder[];
+  courseFiringEnabled?: boolean;
+  onOpenTables?: () => void;
+  onOpenMenu?: () => void;
+  onOpenKds?: () => void;
+  onRestaurantModeChange?: (active: boolean) => void;
   onSaleCompleted: (sale: Sale) => void;
 }
 
@@ -216,6 +228,13 @@ export function PosView({
   onNavigateSales,
   openConflictCount = 0,
   onOpenSyncConflicts,
+  restaurantTables = [],
+  kitchenOrders = [],
+  courseFiringEnabled = false,
+  onOpenTables,
+  onOpenMenu,
+  onOpenKds,
+  onRestaurantModeChange,
   onSaleCompleted,
 }: PosViewProps) {
   const confirmAction = useCriticalAction();
@@ -225,9 +244,15 @@ export function PosView({
   const paymentSelectRef = useRef<HTMLSelectElement>(null);
   const cashReceivedRef = useRef<HTMLInputElement>(null);
   const qtyInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const enabledModes = useMemo(() => getEnabledPosModes(store), [store]);
   const [search, setSearch] = useState('');
   const [categoryId, setCategoryId] = useState<string>('all');
-  const [pricingTier, setPricingTier] = useState<PricingTier>('retail');
+  const [pricingTier, setPricingTier] = useState<PricingTier>(() =>
+    getEnabledPosModes(store).defaultMode === 'wholesale' ? 'wholesale' : 'retail',
+  );
+  const [restaurantMode, setRestaurantMode] = useState<boolean>(
+    () => getEnabledPosModes(store).defaultMode === 'restaurant',
+  );
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>(
     defaultWarehouseId || warehouses.find((w) => w.isDefault)?.id || warehouses[0]?.id || 'wh_main',
@@ -447,10 +472,52 @@ export function PosView({
     return `${pricingTier}|${selectedCustomerId || 'walkin'}|${orderDiscountType}:${Math.max(0, orderDiscount)}|${taxExempt ? 'txex' : 'tx'}|${parts}`;
   }, [evaluatedCart, pricingTier, selectedCustomerId, orderDiscount, orderDiscountType, taxExempt]);
 
+  const switchRestaurantMode = (active: boolean) => {
+    if (active && !enabledModes.restaurant) return;
+    if (!active && !enabledModes.retail && !enabledModes.wholesale) return;
+    setRestaurantMode(active);
+    onRestaurantModeChange?.(active);
+  };
+
+  // Enforce Owner-controlled mode changes immediately when store/license updates
+  useEffect(() => {
+    if (enabledModes.restaurant && !enabledModes.retail && !enabledModes.wholesale) {
+      if (!restaurantMode) {
+        setRestaurantMode(true);
+        onRestaurantModeChange?.(true);
+      }
+      return;
+    }
+    if (!enabledModes.restaurant && restaurantMode) {
+      setRestaurantMode(false);
+      onRestaurantModeChange?.(false);
+    }
+    if (pricingTier === 'retail' && !enabledModes.retail && enabledModes.wholesale) {
+      setPricingTier('wholesale');
+    } else if (pricingTier === 'wholesale' && !enabledModes.wholesale && enabledModes.retail) {
+      setPricingTier('retail');
+    }
+  }, [
+    enabledModes.restaurant,
+    enabledModes.retail,
+    enabledModes.wholesale,
+    restaurantMode,
+    pricingTier,
+    onRestaurantModeChange,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      onRestaurantModeChange?.(false);
+    };
+  }, [onRestaurantModeChange]);
+
+  // Retail & Wholesale modes strictly exclude Restaurant menu items
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
       if (!p.isActive) return false;
+      if (p.itemType === 'menu') return false;
       if (categoryId !== 'all' && p.categoryId !== categoryId) return false;
       if (!q) return true;
       return (
@@ -461,6 +528,16 @@ export function PosView({
       );
     });
   }, [products, categoryId, search]);
+
+  const retailCategories = useMemo(() => {
+    const menuOnlyIds = new Set(
+      products.filter((p) => p.isActive && p.itemType === 'menu').map((p) => p.categoryId),
+    );
+    const retailIds = new Set(
+      products.filter((p) => p.isActive && p.itemType !== 'menu').map((p) => p.categoryId),
+    );
+    return categories.filter((c) => !(menuOnlyIds.has(c.id) && !retailIds.has(c.id)));
+  }, [categories, products]);
 
   const autoRuleSavings = useMemo(
     () => evaluatedCart.reduce((acc, l) => acc + l.evalPrice.totalAutoDiscount, 0),
@@ -772,6 +849,8 @@ export function PosView({
   };
 
   const requestModeChange = (toMode: PricingTier, nextCustomerId?: string) => {
+    if (toMode === 'retail' && !enabledModes.retail) return;
+    if (toMode === 'wholesale' && !enabledModes.wholesale) return;
     if (toMode === pricingTier && nextCustomerId === undefined) return;
     const effCustomerId = nextCustomerId !== undefined ? nextCustomerId : selectedCustomerId;
     if (toMode === pricingTier) {
@@ -834,7 +913,7 @@ export function PosView({
   };
 
   const resetToRetailMode = () => {
-    setPricingTier('retail');
+    setPricingTier(enabledModes.defaultMode === 'wholesale' ? 'wholesale' : 'retail');
     setSelectedCustomerId('');
     setManualModeOverride(false);
     setModeOverrideReason('');
@@ -1717,48 +1796,106 @@ export function PosView({
       {/* Unmistakable Active Mode Banner */}
       <div
         className={`rounded-xl px-4 py-2.5 border flex flex-wrap items-center justify-between gap-3 transition-colors ${
-          pricingTier === 'wholesale'
-            ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-sm'
-            : 'bg-teal-800 border-teal-900 text-white'
+          restaurantMode
+            ? 'bg-emerald-800 border-emerald-900 text-white'
+            : pricingTier === 'wholesale'
+              ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-sm'
+              : 'bg-teal-800 border-teal-900 text-white'
         }`}
       >
         <div className="flex items-center gap-2.5">
-          {pricingTier === 'wholesale' ? (
+          {restaurantMode ? (
+            <UtensilsCrossed className="w-4 h-4 shrink-0" />
+          ) : pricingTier === 'wholesale' ? (
             <ShieldAlert className="w-5 h-5 shrink-0" />
           ) : (
             <Store className="w-4 h-4 shrink-0" />
           )}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs sm:text-sm font-bold tracking-wider uppercase">
-              {pricingTier === 'wholesale' ? 'WHOLESALE MODE ACTIVE' : 'RETAIL MODE'}
+              {restaurantMode
+                ? 'RESTAURANT MODE'
+                : pricingTier === 'wholesale'
+                  ? 'WHOLESALE MODE ACTIVE'
+                  : 'RETAIL MODE'}
             </span>
-            {manualModeOverride && (
+            <span
+              className={`px-2 py-0.5 text-[10px] font-semibold rounded border whitespace-nowrap ${
+                !restaurantMode && pricingTier === 'wholesale'
+                  ? 'bg-slate-950/15 border-slate-950/25 text-slate-950'
+                  : 'bg-white/15 border-white/25 text-white'
+              }`}
+            >
+              Current Mode: {enabledModes.label}
+            </span>
+            {!restaurantMode && manualModeOverride && (
               <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold uppercase bg-black/20 rounded">
                 Manual Override
               </span>
             )}
             <span className="text-[11px] opacity-90">
-              {pricingTier === 'wholesale'
-                ? `Applying wholesale rates (MOQ ${activePolicy.wholesaleMoqMinQty}+ units · auto-resets to Retail after checkout)`
-                : 'Default standard retail pricing · resets automatically after every sale'}
+              {restaurantMode
+                ? lang === 'my'
+                  ? 'စားပွဲရွေးချယ်မှု၊ မီနူး၊ မီးဖိုချောင် (KDS)၊ Tip & Split Bill'
+                  : 'Tables, modifiers, Kitchen Display (KDS), tips, service charge & split bill'
+                : pricingTier === 'wholesale'
+                  ? `Applying wholesale rates (MOQ ${activePolicy.wholesaleMoqMinQty}+ units${enabledModes.retail ? ' · auto-resets to Retail after checkout' : ''})`
+                  : enabledModes.wholesale
+                    ? 'Default standard retail pricing · resets automatically after every sale'
+                    : 'Standard retail pricing'}
             </span>
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setCfdPairOpen(true)}
-            title="Pair Customer-Facing Display"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap cursor-pointer transition-colors ${
-              pricingTier === 'wholesale'
-                ? 'bg-amber-400/60 border-amber-700/30 text-slate-950 hover:bg-amber-400'
-                : 'bg-white/10 border-white/20 text-white hover:bg-white/20'
-            }`}
-          >
-            <Monitor className="w-3.5 h-3.5" />
-            <span>Display #{terminalId}</span>
-          </button>
-          {pricingTier === 'wholesale' && (
+          {restaurantMode ? (
+            (enabledModes.retail || enabledModes.wholesale) && (
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black/20 border border-white/15">
+                {enabledModes.retail && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      switchRestaurantMode(false);
+                      requestModeChange('retail');
+                    }}
+                    className="px-2.5 py-1 text-xs font-semibold text-white/90 hover:text-white hover:bg-white/10 rounded-md whitespace-nowrap cursor-pointer"
+                  >
+                    {t(lang, 'pos.retail')}
+                  </button>
+                )}
+                {enabledModes.wholesale && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      switchRestaurantMode(false);
+                      requestModeChange('wholesale');
+                    }}
+                    className="px-2.5 py-1 text-xs font-semibold text-white/90 hover:text-white hover:bg-white/10 rounded-md whitespace-nowrap cursor-pointer"
+                  >
+                    {t(lang, 'pos.wholesale')}
+                  </button>
+                )}
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-white text-emerald-900 rounded-md whitespace-nowrap">
+                  <UtensilsCrossed className="w-3 h-3" />
+                  {t(lang, 'pos.restaurant')}
+                </span>
+              </div>
+            )
+          ) : (
+            <button
+              type="button"
+              onClick={() => setCfdPairOpen(true)}
+              title="Pair Customer-Facing Display"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap cursor-pointer transition-colors ${
+                pricingTier === 'wholesale'
+                  ? 'bg-amber-400/60 border-amber-700/30 text-slate-950 hover:bg-amber-400'
+                  : 'bg-white/10 border-white/20 text-white hover:bg-white/20'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              <span>Display #{terminalId}</span>
+            </button>
+          )}
+          {!restaurantMode && pricingTier === 'wholesale' && enabledModes.retail && (
             <button
               type="button"
               onClick={() => requestModeChange('retail')}
@@ -1770,6 +1907,26 @@ export function PosView({
         </div>
       </div>
 
+      {restaurantMode ? (
+        <PosRestaurantMode
+          store={store}
+          categories={categories}
+          products={products}
+          tables={restaurantTables}
+          orders={kitchenOrders}
+          defaultWarehouseId={activeWarehouse?.id ?? defaultWarehouseId ?? 'wh_main'}
+          localImages={localImages}
+          lang={lang}
+          readOnly={readOnly}
+          actorName={maker?.name}
+          actorEmail={maker?.email}
+          courseFiringEnabled={courseFiringEnabled}
+          onOpenTables={onOpenTables}
+          onOpenMenu={onOpenMenu}
+          onOpenKds={onOpenKds}
+          onSaleCompleted={onSaleCompleted}
+        />
+      ) : (
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
       {/* Left Catalog Pane */}
       <div className="xl:col-span-8 space-y-4">
@@ -1826,8 +1983,9 @@ export function PosView({
                     if (e.key === 'Enter' && search.trim()) {
                       const exact = products.find(
                         (p) =>
-                          p.barcode?.toLowerCase() === search.trim().toLowerCase() ||
-                          p.sku.toLowerCase() === search.trim().toLowerCase(),
+                          p.itemType !== 'menu' &&
+                          (p.barcode?.toLowerCase() === search.trim().toLowerCase() ||
+                            p.sku.toLowerCase() === search.trim().toLowerCase()),
                       );
                       if (exact) {
                         addToCart(exact);
@@ -1880,28 +2038,42 @@ export function PosView({
                   : 'bg-slate-100 border-slate-200'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => requestModeChange('retail')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  pricingTier === 'retail'
-                    ? 'bg-teal-700 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {t(lang, 'pos.retail')}
-              </button>
-              <button
-                type="button"
-                onClick={() => requestModeChange('wholesale')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  pricingTier === 'wholesale'
-                    ? 'bg-amber-500 text-slate-950 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {t(lang, 'pos.wholesale')}
-              </button>
+              {enabledModes.retail && (
+                <button
+                  type="button"
+                  onClick={() => requestModeChange('retail')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    pricingTier === 'retail'
+                      ? 'bg-teal-700 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t(lang, 'pos.retail')}
+                </button>
+              )}
+              {enabledModes.wholesale && (
+                <button
+                  type="button"
+                  onClick={() => requestModeChange('wholesale')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    pricingTier === 'wholesale'
+                      ? 'bg-amber-500 text-slate-950 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t(lang, 'pos.wholesale')}
+                </button>
+              )}
+              {enabledModes.restaurant && (
+                <button
+                  type="button"
+                  onClick={() => switchRestaurantMode(true)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer text-emerald-800 hover:bg-emerald-50 hover:text-emerald-900"
+                >
+                  <UtensilsCrossed className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'pos.restaurant')}</span>
+                </button>
+              )}
               <span
                 title={`Stock dispatch policy: ${stockMethod}`}
                 className="px-2 py-1 text-[10px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded"
@@ -1922,7 +2094,7 @@ export function PosView({
             >
               {t(lang, 'common.all')}
             </button>
-            {categories.map((cat) => (
+            {retailCategories.map((cat) => (
               <button
                 key={cat.id}
                 onClick={() => setCategoryId(cat.id)}
@@ -3047,6 +3219,7 @@ export function PosView({
         </div>
       </div>
       </div>
+      )}
 
       {modeSwitchModal && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4">

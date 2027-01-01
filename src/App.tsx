@@ -119,7 +119,7 @@ import {
 } from './lib/syncManager';
 import { buildMakerActorId } from './lib/approvalPolicy';
 import { summarizeExpiryAlerts } from './lib/expiry';
-import { resolveStoreFeatures } from './lib/businessMode';
+import { mergeStoreWithLicenseMode, resolveStoreFeatures } from './lib/businessMode';
 import { t } from './lib/i18n';
 import { ReadOnlyProvider } from './lib/readOnly';
 import {
@@ -294,6 +294,7 @@ function NexoraWorkspace() {
   const [restaurantTables, setRestaurantTables] = useState<RestaurantTable[]>([]);
   const [kitchenOrders, setKitchenOrders] = useState<KitchenOrder[]>([]);
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
+  const [posRestaurantActive, setPosRestaurantActive] = useState(false);
   const [cloudSyncConflicts, setCloudSyncConflicts] = useState<SyncConflict[]>([]);
   const [stockCacheTick, setStockCacheTick] = useState(0);
   const [conflictStoreTick, setConflictStoreTick] = useState(0);
@@ -1299,7 +1300,11 @@ function NexoraWorkspace() {
     };
   }, [authReady, uid, userEmail, ownStoreId, ownStoreReady, activeStoreId, user?.displayName, isPlatformAdmin, licenseCheckTick, ownerSecurityReady, twoFactorVerified, sessionCheckState]);
 
-  const storeFeatures = useMemo(() => resolveStoreFeatures(store), [store]);
+  const effectiveStore = useMemo(
+    () => mergeStoreWithLicenseMode(store, storeLicense),
+    [store, storeLicense],
+  );
+  const storeFeatures = useMemo(() => resolveStoreFeatures(effectiveStore), [effectiveStore]);
 
   // Feature-gated restaurant listeners: zero extra Firestore reads for pure retail stores
   useEffect(() => {
@@ -1318,9 +1323,11 @@ function NexoraWorkspace() {
       return;
     }
 
-    const needTables = storeFeatures.tableManagement || storeFeatures.qrOrdering;
-    const needOrders = storeFeatures.tableManagement || storeFeatures.kds || storeFeatures.qrOrdering;
-    const needIngredients = storeFeatures.recipes || storeFeatures.menuModifiers;
+    const allowPosRest = storeFeatures.restaurant && posRestaurantActive;
+    const needTables = storeFeatures.tableManagement || storeFeatures.qrOrdering || allowPosRest;
+    const needOrders =
+      storeFeatures.tableManagement || storeFeatures.kitchenDisplay || storeFeatures.qrOrdering || allowPosRest;
+    const needIngredients = storeFeatures.recipes || storeFeatures.modifiers || allowPosRest;
 
     const unsubs: (() => void)[] = [];
 
@@ -1402,11 +1409,13 @@ function NexoraWorkspace() {
     ownerSecurityReady,
     twoFactorVerified,
     sessionCheckState,
+    storeFeatures.restaurant,
     storeFeatures.tableManagement,
-    storeFeatures.kds,
+    storeFeatures.kitchenDisplay,
     storeFeatures.qrOrdering,
     storeFeatures.recipes,
-    storeFeatures.menuModifiers,
+    storeFeatures.modifiers,
+    posRestaurantActive,
   ]);
 
   // Compute effective operator role & permissions (supports local POS PIN switch)
@@ -1923,7 +1932,7 @@ function NexoraWorkspace() {
   const safeNavigateRef = useRef<(target: AppRoute) => void>(() => {});
   safeNavigateRef.current = (target: AppRoute) => {
     if (target === 'saas_admin' && !isPlatformAdmin) return;
-    if (target !== 'saas_admin' && !canAccessRoute(target, effectiveRole, effectivePermissions, store)) return;
+    if (target !== 'saas_admin' && !canAccessRoute(target, effectiveRole, effectivePermissions, effectiveStore)) return;
     setRoute(target);
     setMobileMenuOpen(false);
   };
@@ -2013,12 +2022,12 @@ function NexoraWorkspace() {
 
   // Keep user on a permitted route when operator/role switches
   useEffect(() => {
-    if (!store) return;
+    if (!effectiveStore) return;
     if (route === 'saas_admin' && isPlatformAdmin) return;
-    if (!canAccessRoute(route, effectiveRole, effectivePermissions, store)) {
-      setRoute(getDefaultRoute(effectiveRole, effectivePermissions, store));
+    if (!canAccessRoute(route, effectiveRole, effectivePermissions, effectiveStore)) {
+      setRoute(getDefaultRoute(effectiveRole, effectivePermissions, effectiveStore));
     }
-  }, [store, route, effectiveRole, effectivePermissions, isPlatformAdmin]);
+  }, [effectiveStore, route, effectiveRole, effectivePermissions, isPlatformAdmin]);
 
   if (!authReady) {
     return (
@@ -2349,7 +2358,7 @@ function NexoraWorkspace() {
       items: g.items.filter(
         (item) =>
           (item.id === 'saas_admin' && isPlatformAdmin) ||
-          canAccessRoute(item.id, effectiveRole, effectivePermissions, store),
+          canAccessRoute(item.id, effectiveRole, effectivePermissions, effectiveStore),
       ),
     }))
     .filter((g) => g.items.length > 0);
@@ -2385,7 +2394,7 @@ function NexoraWorkspace() {
 
   const navigate = (target: AppRoute) => {
     if (target === 'saas_admin' && !isPlatformAdmin) return;
-    if (target !== 'saas_admin' && !canAccessRoute(target, effectiveRole, effectivePermissions, store)) return;
+    if (target !== 'saas_admin' && !canAccessRoute(target, effectiveRole, effectivePermissions, effectiveStore)) return;
     setRoute(target);
     setMobileMenuOpen(false);
   };
@@ -2812,7 +2821,7 @@ function NexoraWorkspace() {
           )}
           {route === 'pos' && effectivePermissions.pos && (
             <PosView
-              store={store}
+              store={effectiveStore ?? store}
               categories={effectivePosCategories}
               warehouses={effectivePosWarehouses}
               products={effectivePosProducts}
@@ -2851,6 +2860,29 @@ function NexoraWorkspace() {
                 setSalesInitialTab('conflicts');
                 navigate('sales');
               }}
+              restaurantTables={restaurantTables}
+              kitchenOrders={kitchenOrders}
+              courseFiringEnabled={storeFeatures.courseFiring}
+              onRestaurantModeChange={setPosRestaurantActive}
+              onOpenTables={
+                canAccessRoute('tables', effectiveRole, effectivePermissions, effectiveStore)
+                  ? () => navigate('tables')
+                  : effectivePermissions.settings
+                    ? () => navigate('settings')
+                    : undefined
+              }
+              onOpenMenu={
+                canAccessRoute('menu', effectiveRole, effectivePermissions, effectiveStore)
+                  ? () => navigate('menu')
+                  : effectivePermissions.settings
+                    ? () => navigate('settings')
+                    : undefined
+              }
+              onOpenKds={
+                canAccessRoute('kitchen', effectiveRole, effectivePermissions, effectiveStore)
+                  ? () => navigate('kitchen')
+                  : undefined
+              }
               onSaleCompleted={(sale) => {
                 lastSaleRef.current = sale;
                 setReceiptSale(sale);
@@ -2910,9 +2942,9 @@ function NexoraWorkspace() {
               onSeedSample={handleSeedSample}
             />
           )}
-          {route === 'inventory' && effectivePermissions.inventory && (
+          {route === 'inventory' && canAccessRoute('inventory', effectiveRole, effectivePermissions, effectiveStore) && (
             <InventoryView
-              store={store}
+              store={effectiveStore ?? store}
               products={overlaidStock.products}
               warehouses={warehouses}
               fifoLots={overlaidStock.fifoLots}
@@ -2925,9 +2957,9 @@ function NexoraWorkspace() {
               onOpenBarcodes={() => navigate('barcodes')}
             />
           )}
-          {route === 'stock_transfers' && effectivePermissions.inventory && (
+          {route === 'stock_transfers' && canAccessRoute('stock_transfers', effectiveRole, effectivePermissions, effectiveStore) && (
             <StockTransfersView
-              store={store}
+              store={effectiveStore ?? store}
               warehouses={warehouses}
               products={overlaidStock.products}
               fifoLots={overlaidStock.fifoLots}
@@ -2938,17 +2970,17 @@ function NexoraWorkspace() {
               onOpenApprovals={() => navigate('approvals')}
             />
           )}
-          {route === 'barcodes' && (effectivePermissions.products || effectivePermissions.inventory) && (
+          {route === 'barcodes' && canAccessRoute('barcodes', effectiveRole, effectivePermissions, effectiveStore) && (
             <BarcodesView
-              store={store}
+              store={effectiveStore ?? store}
               products={products}
               categories={categories}
               lang={lang}
             />
           )}
-          {route === 'pricing' && effectivePermissions.pricing && (
+          {route === 'pricing' && canAccessRoute('pricing', effectiveRole, effectivePermissions, effectiveStore) && (
             <PricingView
-              store={store}
+              store={effectiveStore ?? store}
               rules={pricingRules}
               categories={categories}
               products={products}
@@ -2959,7 +2991,7 @@ function NexoraWorkspace() {
               onOpenApprovals={() => navigate('approvals')}
             />
           )}
-          {route === 'purchases' && effectivePermissions.purchases && (
+          {route === 'purchases' && canAccessRoute('purchases', effectiveRole, effectivePermissions, effectiveStore) && (
             <PurchasesView
               store={store}
               purchases={purchases}
@@ -3002,9 +3034,9 @@ function NexoraWorkspace() {
               onOpenApprovals={() => navigate('approvals')}
             />
           )}
-          {route === 'tables' && canAccessRoute('tables', effectiveRole, effectivePermissions, store) && (
+          {route === 'tables' && canAccessRoute('tables', effectiveRole, effectivePermissions, effectiveStore) && (
             <TablesView
-              store={store}
+              store={effectiveStore ?? store}
               tables={restaurantTables}
               orders={kitchenOrders}
               products={products}
@@ -3015,23 +3047,23 @@ function NexoraWorkspace() {
               canManageTables={isManagerUpRole(effectiveRole) && !isOwnerReadOnly}
               canSettle={Boolean(effectivePermissions.pos) && !isOwnerReadOnly}
               courseFiringEnabled={storeFeatures.courseFiring}
-              splitAndTipsEnabled={storeFeatures.splitBillAndTips}
+              splitAndTipsEnabled={storeFeatures.tips || storeFeatures.splitBill}
               onSaleCompleted={(sale) => {
                 lastSaleRef.current = sale;
                 setReceiptSale(sale);
               }}
             />
           )}
-          {route === 'kitchen' && canAccessRoute('kitchen', effectiveRole, effectivePermissions, store) && (
+          {route === 'kitchen' && canAccessRoute('kitchen', effectiveRole, effectivePermissions, effectiveStore) && (
             <KitchenDisplayView
               storeId={store.id}
               orders={kitchenOrders}
               lang={lang}
             />
           )}
-          {route === 'menu' && canAccessRoute('menu', effectiveRole, effectivePermissions, store) && (
+          {route === 'menu' && canAccessRoute('menu', effectiveRole, effectivePermissions, effectiveStore) && (
             <MenuView
-              store={store}
+              store={effectiveStore ?? store}
               categories={categories}
               products={products}
               ingredients={ingredients}
@@ -3040,18 +3072,18 @@ function NexoraWorkspace() {
               canEdit={Boolean(effectivePermissions.products || effectivePermissions.menu) && !isOwnerReadOnly}
             />
           )}
-          {route === 'recipes' && canAccessRoute('recipes', effectiveRole, effectivePermissions, store) && (
+          {route === 'recipes' && canAccessRoute('recipes', effectiveRole, effectivePermissions, effectiveStore) && (
             <RecipesView
-              store={store}
+              store={effectiveStore ?? store}
               ingredients={ingredients}
               products={products}
               lang={lang}
               canEdit={Boolean(effectivePermissions.inventory || effectivePermissions.recipes) && !isOwnerReadOnly}
             />
           )}
-          {route === 'qr_ordering' && canAccessRoute('qr_ordering', effectiveRole, effectivePermissions, store) && (
+          {route === 'qr_ordering' && canAccessRoute('qr_ordering', effectiveRole, effectivePermissions, effectiveStore) && (
             <QrOrderingView
-              store={store}
+              store={effectiveStore ?? store}
               tables={restaurantTables}
               products={products}
               lang={lang}
@@ -3059,7 +3091,7 @@ function NexoraWorkspace() {
           )}
           {route === 'reports' && effectivePermissions.reports && (
             <ReportsView
-              store={store}
+              store={effectiveStore ?? store}
               sales={sales}
               purchases={purchases}
               expenses={expenses}
@@ -3150,7 +3182,8 @@ function NexoraWorkspace() {
           )}
           {route === 'settings' && isOwnerOrAdminRole(effectiveRole) && (
             <SettingsView
-              store={store}
+              store={effectiveStore ?? store}
+              license={storeLicense}
               warehouses={warehouses}
               isStoreOwner={accountRole === 'owner'}
               canManageWarehouses={isOwnerOrAdminRole(effectiveRole) && !isOwnerReadOnly}
