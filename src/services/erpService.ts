@@ -401,6 +401,10 @@ export async function updateStoreSettings(
       | 'receiptFooter'
       | 'language'
       | 'paymentAccounts'
+      | 'businessType'
+      | 'enabledFeatures'
+      | 'serviceChargePct'
+      | 'defaultTipPresets'
     >
   >,
 ) {

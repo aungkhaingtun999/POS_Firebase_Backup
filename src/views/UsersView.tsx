@@ -50,7 +50,7 @@ interface UsersViewProps {
   auditLogs: AuditLog[];
 }
 
-const ASSIGNABLE_ROLES: UserRole[] = ['admin', 'manager', 'cashier', 'warehouse', 'viewer'];
+const ASSIGNABLE_ROLES: UserRole[] = ['admin', 'manager', 'cashier', 'waiter', 'kitchen', 'warehouse', 'viewer'];
 
 export function UsersView({
   store,

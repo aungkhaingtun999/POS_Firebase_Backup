@@ -1,6 +1,7 @@
 import path from 'node:path';
 import express from 'express';
 import { createBillingApiRouter } from './src/server/billingApiRouter.ts';
+import { createOnlineOrdersRouter } from './src/server/onlineOrdersRouter.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -13,6 +14,8 @@ async function startServer() {
 
   // Authenticated SaaS Billing & Commission Revenue API
   app.use('/api/v1', createBillingApiRouter());
+  // Online / QR / Delivery Platform Order Webhook (stub ready for GrabFood / FoodPanda)
+  app.use('/api/v1/online-orders', createOnlineOrdersRouter());
 
   // Unknown API routes return clean JSON 404 instead of SPA fallback HTML
   app.use('/api', (_req, res) => {

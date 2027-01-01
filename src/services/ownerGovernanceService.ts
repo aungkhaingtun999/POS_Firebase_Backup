@@ -81,11 +81,18 @@ export async function fetchOwnerSecurity(ownerUid: string): Promise<OwnerSecurit
   const ref = securityDocRef(ownerUid);
   let snap;
   if (!syncManager.isEffectivelyOnline()) {
-    snap = await withTimeout(getDocFromCache(ref), 3000);
+    try {
+      snap = await withTimeout(getDocFromCache(ref), 3000);
+    } catch {
+      if (syncManager.isManualOffline()) {
+        throw new Error('offline-manual: Offline mode is active. Go online to verify account security.');
+      }
+      throw new Error('unavailable: No internet connection available to verify account security.');
+    }
   } else {
     try {
       // Always prefer fresh server state so replay counters and lockout timestamps cannot be bypassed via stale cache
-      snap = await withTimeout(getDocFromServer(ref), 5000);
+      snap = await withTimeout(getDocFromServer(ref), 12000);
     } catch (err) {
       try {
         snap = await withTimeout(getDocFromCache(ref), 2500);

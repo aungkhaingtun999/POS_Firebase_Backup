@@ -21,18 +21,22 @@ import {
   ArrowLeftRight,
   BarChart3,
   Building2,
+  ChefHat,
   Clock,
   ClipboardList,
   CreditCard,
   DatabaseBackup,
   Eye,
+  FlaskConical,
   Keyboard,
   Layers,
   LayoutDashboard,
+  LayoutGrid,
   Lock,
   LogOut,
   Menu,
   Package,
+  QrCode,
   ReceiptText,
   ScanBarcode,
   Settings,
@@ -44,6 +48,7 @@ import {
   Truck,
   UserCog,
   Users,
+  UtensilsCrossed,
   Wallet,
   X,
 } from 'lucide-react';
@@ -114,6 +119,7 @@ import {
 } from './lib/syncManager';
 import { buildMakerActorId } from './lib/approvalPolicy';
 import { summarizeExpiryAlerts } from './lib/expiry';
+import { resolveStoreFeatures } from './lib/businessMode';
 import { t } from './lib/i18n';
 import { ReadOnlyProvider } from './lib/readOnly';
 import {
@@ -185,7 +191,9 @@ import type {
   EffectiveRole,
   Expense,
   FifoLot,
+  Ingredient,
   InventoryMovement,
+  KitchenOrder,
   LanguageCode,
   OwnerChangeLog,
   OwnerSecurityConfig,
@@ -193,6 +201,7 @@ import type {
   Product,
   Purchase,
   Refund,
+  RestaurantTable,
   RolePermissions,
   Sale,
   SessionSecurityPolicy,
@@ -220,16 +229,21 @@ import { CustomersView, SuppliersView } from './views/DirectoryView';
 import { ExpensesView } from './views/ExpensesView';
 import { ImportExportView } from './views/ImportExportView';
 import { InventoryView } from './views/InventoryView';
+import { KitchenDisplayView } from './views/KitchenDisplayView';
+import { MenuView } from './views/MenuView';
 import { PosView } from './views/PosView';
 import { PricingView } from './views/PricingView';
 import { ProductsView } from './views/ProductsView';
 import { PurchasesView } from './views/PurchasesView';
+import { QrOrderingView } from './views/QrOrderingView';
+import { RecipesView } from './views/RecipesView';
 import { ReportsView } from './views/ReportsView';
 import { SaasAdminView } from './views/SaasAdminView';
 import { SalesView } from './views/SalesView';
 import { SettingsView } from './views/SettingsView';
 import { ShiftsView } from './views/ShiftsView';
 import { StockTransfersView } from './views/StockTransfersView';
+import { TablesView } from './views/TablesView';
 import { UsersView } from './views/UsersView';
 
 function NexoraWorkspace() {
@@ -277,6 +291,9 @@ function NexoraWorkspace() {
   const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
   const [approvalRequests, setApprovalRequests] = useState<ApprovalRequest[]>([]);
   const [stockTransfers, setStockTransfers] = useState<StockTransfer[]>([]);
+  const [restaurantTables, setRestaurantTables] = useState<RestaurantTable[]>([]);
+  const [kitchenOrders, setKitchenOrders] = useState<KitchenOrder[]>([]);
+  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [cloudSyncConflicts, setCloudSyncConflicts] = useState<SyncConflict[]>([]);
   const [stockCacheTick, setStockCacheTick] = useState(0);
   const [conflictStoreTick, setConflictStoreTick] = useState(0);
@@ -558,7 +575,7 @@ function NexoraWorkspace() {
         setOwnerSecurityReady(true);
         setTwoFactorVerified(false);
       }
-    }, 6500);
+    }, 15000);
     fetchOwnerSecurity(uid)
       .then((cfg) => {
         if (!active) return;
@@ -572,16 +589,31 @@ function NexoraWorkspace() {
           setTwoFactorVerified(false);
         }
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!active) return;
         clearTimeout(guardTimer);
+        console.warn('Owner security verification failed:', err);
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code ?? '')
+            : '';
+        const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+        const has2FaHint = hasTwoFactorEnrollmentHint(uid);
+        let detail = has2FaHint
+          ? 'Two-Factor Authentication is enabled for this account, but verification servers could not be reached. Please reconnect and retry.'
+          : 'Could not verify your account security status right now. Please reconnect and retry.';
+        if (rawMsg.includes('offline-manual')) {
+          detail = 'Offline mode is currently enabled. Reconnect to online mode to verify your account security status.';
+        } else if (code === 'permission-denied' || rawMsg.includes('Missing or insufficient permissions')) {
+          detail = user?.emailVerified === false
+            ? 'Your account email is not verified yet. Please sign in with a verified Google account.'
+            : 'Firestore denied the security check (permission-denied). Please ensure your account is verified and retry.';
+        } else if (rawMsg.includes('timed out')) {
+          detail = 'The security check timed out while contacting the server. Please check your connection and retry.';
+        }
         // Never fail open on verification errors when checking 2FA enrollment
         setOwnerSecurity(null);
-        setOwnerSecurityError(
-          hasTwoFactorEnrollmentHint(uid)
-            ? 'Two-Factor Authentication is enabled for this account, but verification servers could not be reached. Please reconnect and retry.'
-            : 'Could not verify your account security status right now. Please reconnect and retry.',
-        );
+        setOwnerSecurityError(detail);
         setOwnerSecurityReady(true);
         setTwoFactorVerified(false);
       });
@@ -589,7 +621,7 @@ function NexoraWorkspace() {
       active = false;
       clearTimeout(guardTimer);
     };
-  }, [authReady, uid, user?.metadata?.lastSignInTime, ownerSecurityRetryTick]);
+  }, [authReady, uid, user?.emailVerified, user?.metadata?.lastSignInTime, ownerSecurityRetryTick]);
 
   // Immutable Owner Change Governance Logs (client-sorted to avoid composite index)
   useEffect(() => {
@@ -1218,7 +1250,7 @@ function NexoraWorkspace() {
         });
         if (loadedStore.language) setLang(loadedStore.language);
         const effPerms = { ...ROLE_DEFAULT_PERMISSIONS[memberRec.role], ...memberRec.permissions };
-        setRoute(getDefaultRoute(memberRec.role, effPerms));
+        setRoute(getDefaultRoute(memberRec.role, effPerms, loadedStore));
         if (!isLicenseBlocked(lic, userEmail)) {
           attachListeners(activeStoreId, memberRec.role);
         }
@@ -1266,6 +1298,116 @@ function NexoraWorkspace() {
       for (const u of unsubscribers) u();
     };
   }, [authReady, uid, userEmail, ownStoreId, ownStoreReady, activeStoreId, user?.displayName, isPlatformAdmin, licenseCheckTick, ownerSecurityReady, twoFactorVerified, sessionCheckState]);
+
+  const storeFeatures = useMemo(() => resolveStoreFeatures(store), [store]);
+
+  // Feature-gated restaurant listeners: zero extra Firestore reads for pure retail stores
+  useEffect(() => {
+    if (
+      !authReady ||
+      !uid ||
+      !activeStoreId ||
+      !store ||
+      !ownerSecurityReady ||
+      !twoFactorVerified ||
+      sessionCheckState !== 'allowed'
+    ) {
+      setRestaurantTables([]);
+      setKitchenOrders([]);
+      setIngredients([]);
+      return;
+    }
+
+    const needTables = storeFeatures.tableManagement || storeFeatures.qrOrdering;
+    const needOrders = storeFeatures.tableManagement || storeFeatures.kds || storeFeatures.qrOrdering;
+    const needIngredients = storeFeatures.recipes || storeFeatures.menuModifiers;
+
+    const unsubs: (() => void)[] = [];
+
+    if (needTables) {
+      const q = query(collection(db, 'stores', activeStoreId, 'tables'), limit(60));
+      unsubs.push(
+        trackFirestoreListener(
+          onSnapshot(
+            q,
+            (snap) => {
+              const mapped = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as Array<{ id: string; ownerId?: unknown }>;
+              setRestaurantTables(filterSameTenantDocs(activeStoreId, mapped) as unknown as RestaurantTable[]);
+            },
+            (error) => {
+              if (isSigningOut() || !auth.currentUser) return;
+              handleFirestoreError(error, OperationType.LIST, `stores/${activeStoreId}/tables`);
+            },
+          ),
+        ),
+      );
+    } else {
+      setRestaurantTables([]);
+    }
+
+    if (needOrders) {
+      const q = query(
+        collection(db, 'stores', activeStoreId, 'kitchenOrders'),
+        orderBy('createdAtMs', 'desc'),
+        limit(80),
+      );
+      unsubs.push(
+        trackFirestoreListener(
+          onSnapshot(
+            q,
+            (snap) => {
+              const mapped = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as Array<{ id: string; ownerId?: unknown }>;
+              setKitchenOrders(filterSameTenantDocs(activeStoreId, mapped) as unknown as KitchenOrder[]);
+            },
+            (error) => {
+              if (isSigningOut() || !auth.currentUser) return;
+              handleFirestoreError(error, OperationType.LIST, `stores/${activeStoreId}/kitchenOrders`);
+            },
+          ),
+        ),
+      );
+    } else {
+      setKitchenOrders([]);
+    }
+
+    if (needIngredients) {
+      const q = query(collection(db, 'stores', activeStoreId, 'ingredients'), limit(200));
+      unsubs.push(
+        trackFirestoreListener(
+          onSnapshot(
+            q,
+            (snap) => {
+              const mapped = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as Array<{ id: string; ownerId?: unknown }>;
+              setIngredients(filterSameTenantDocs(activeStoreId, mapped) as unknown as Ingredient[]);
+            },
+            (error) => {
+              if (isSigningOut() || !auth.currentUser) return;
+              handleFirestoreError(error, OperationType.LIST, `stores/${activeStoreId}/ingredients`);
+            },
+          ),
+        ),
+      );
+    } else {
+      setIngredients([]);
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [
+    authReady,
+    uid,
+    activeStoreId,
+    store,
+    ownerSecurityReady,
+    twoFactorVerified,
+    sessionCheckState,
+    storeFeatures.tableManagement,
+    storeFeatures.kds,
+    storeFeatures.qrOrdering,
+    storeFeatures.recipes,
+    storeFeatures.menuModifiers,
+  ]);
 
   // Compute effective operator role & permissions (supports local POS PIN switch)
   const effectiveRole: EffectiveRole = activeOperator
@@ -1781,7 +1923,7 @@ function NexoraWorkspace() {
   const safeNavigateRef = useRef<(target: AppRoute) => void>(() => {});
   safeNavigateRef.current = (target: AppRoute) => {
     if (target === 'saas_admin' && !isPlatformAdmin) return;
-    if (target !== 'saas_admin' && !canAccessRoute(target, effectiveRole, effectivePermissions)) return;
+    if (target !== 'saas_admin' && !canAccessRoute(target, effectiveRole, effectivePermissions, store)) return;
     setRoute(target);
     setMobileMenuOpen(false);
   };
@@ -1873,8 +2015,8 @@ function NexoraWorkspace() {
   useEffect(() => {
     if (!store) return;
     if (route === 'saas_admin' && isPlatformAdmin) return;
-    if (!canAccessRoute(route, effectiveRole, effectivePermissions)) {
-      setRoute(getDefaultRoute(effectiveRole, effectivePermissions));
+    if (!canAccessRoute(route, effectiveRole, effectivePermissions, store)) {
+      setRoute(getDefaultRoute(effectiveRole, effectivePermissions, store));
     }
   }, [store, route, effectiveRole, effectivePermissions, isPlatformAdmin]);
 
@@ -1912,7 +2054,15 @@ function NexoraWorkspace() {
           <div className="flex items-center justify-center gap-2 pt-1">
             <button
               type="button"
-              onClick={() => setOwnerSecurityRetryTick((n) => n + 1)}
+              onClick={() => {
+                if (syncManager.isManualOffline()) {
+                  void syncManager.setManualOffline(false).finally(() => {
+                    setOwnerSecurityRetryTick((n) => n + 1);
+                  });
+                } else {
+                  setOwnerSecurityRetryTick((n) => n + 1);
+                }
+              }}
               className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
             >
               Retry Check
@@ -2145,6 +2295,16 @@ function NexoraWorkspace() {
       ],
     },
     {
+      label: t(lang, 'group.restaurant'),
+      items: [
+        { id: 'tables', label: t(lang, 'nav.tables'), icon: LayoutGrid },
+        { id: 'kitchen', label: t(lang, 'nav.kitchen'), icon: ChefHat },
+        { id: 'menu', label: t(lang, 'nav.menu'), icon: UtensilsCrossed },
+        { id: 'recipes', label: t(lang, 'nav.recipes'), icon: FlaskConical },
+        { id: 'qr_ordering', label: t(lang, 'nav.qrOrdering'), icon: QrCode },
+      ],
+    },
+    {
       label: t(lang, 'group.catalog'),
       items: [
         { id: 'products', label: t(lang, 'nav.products'), icon: Package },
@@ -2189,7 +2349,7 @@ function NexoraWorkspace() {
       items: g.items.filter(
         (item) =>
           (item.id === 'saas_admin' && isPlatformAdmin) ||
-          canAccessRoute(item.id, effectiveRole, effectivePermissions),
+          canAccessRoute(item.id, effectiveRole, effectivePermissions, store),
       ),
     }))
     .filter((g) => g.items.length > 0);
@@ -2198,6 +2358,11 @@ function NexoraWorkspace() {
     dashboard: t(lang, 'nav.overview'),
     pos: t(lang, 'nav.pos'),
     sales: t(lang, 'nav.sales'),
+    tables: t(lang, 'nav.tables'),
+    kitchen: t(lang, 'nav.kitchen'),
+    menu: t(lang, 'nav.menu'),
+    recipes: t(lang, 'nav.recipes'),
+    qr_ordering: t(lang, 'nav.qrOrdering'),
     products: t(lang, 'nav.products'),
     inventory: t(lang, 'nav.inventory'),
     stock_transfers: t(lang, 'nav.stockTransfers'),
@@ -2220,7 +2385,7 @@ function NexoraWorkspace() {
 
   const navigate = (target: AppRoute) => {
     if (target === 'saas_admin' && !isPlatformAdmin) return;
-    if (target !== 'saas_admin' && !canAccessRoute(target, effectiveRole, effectivePermissions)) return;
+    if (target !== 'saas_admin' && !canAccessRoute(target, effectiveRole, effectivePermissions, store)) return;
     setRoute(target);
     setMobileMenuOpen(false);
   };
@@ -2837,6 +3002,61 @@ function NexoraWorkspace() {
               onOpenApprovals={() => navigate('approvals')}
             />
           )}
+          {route === 'tables' && canAccessRoute('tables', effectiveRole, effectivePermissions, store) && (
+            <TablesView
+              store={store}
+              tables={restaurantTables}
+              orders={kitchenOrders}
+              products={products}
+              defaultWarehouseId={warehouses.find((w) => w.isDefault)?.id ?? warehouses[0]?.id ?? 'wh_main'}
+              lang={lang}
+              actorName={activeOperator?.displayName ?? user?.displayName ?? undefined}
+              actorEmail={userEmail}
+              canManageTables={isManagerUpRole(effectiveRole) && !isOwnerReadOnly}
+              canSettle={Boolean(effectivePermissions.pos) && !isOwnerReadOnly}
+              courseFiringEnabled={storeFeatures.courseFiring}
+              splitAndTipsEnabled={storeFeatures.splitBillAndTips}
+              onSaleCompleted={(sale) => {
+                lastSaleRef.current = sale;
+                setReceiptSale(sale);
+              }}
+            />
+          )}
+          {route === 'kitchen' && canAccessRoute('kitchen', effectiveRole, effectivePermissions, store) && (
+            <KitchenDisplayView
+              storeId={store.id}
+              orders={kitchenOrders}
+              lang={lang}
+            />
+          )}
+          {route === 'menu' && canAccessRoute('menu', effectiveRole, effectivePermissions, store) && (
+            <MenuView
+              store={store}
+              categories={categories}
+              products={products}
+              ingredients={ingredients}
+              defaultWarehouseId={warehouses.find((w) => w.isDefault)?.id ?? warehouses[0]?.id ?? 'wh_main'}
+              lang={lang}
+              canEdit={Boolean(effectivePermissions.products || effectivePermissions.menu) && !isOwnerReadOnly}
+            />
+          )}
+          {route === 'recipes' && canAccessRoute('recipes', effectiveRole, effectivePermissions, store) && (
+            <RecipesView
+              store={store}
+              ingredients={ingredients}
+              products={products}
+              lang={lang}
+              canEdit={Boolean(effectivePermissions.inventory || effectivePermissions.recipes) && !isOwnerReadOnly}
+            />
+          )}
+          {route === 'qr_ordering' && canAccessRoute('qr_ordering', effectiveRole, effectivePermissions, store) && (
+            <QrOrderingView
+              store={store}
+              tables={restaurantTables}
+              products={products}
+              lang={lang}
+            />
+          )}
           {route === 'reports' && effectivePermissions.reports && (
             <ReportsView
               store={store}
@@ -2855,6 +3075,7 @@ function NexoraWorkspace() {
               movements={movements}
               cashDrawerTransactions={cashDrawerTransactions}
               warehouses={warehouses}
+              kitchenOrders={kitchenOrders}
               canReverseEntries={isManagerUpRole(effectiveRole) || isPlatformAdmin}
             />
           )}

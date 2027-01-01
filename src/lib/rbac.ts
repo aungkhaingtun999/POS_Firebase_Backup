@@ -2,8 +2,10 @@ import type {
   AppRoute,
   EffectiveRole,
   RolePermissions,
+  StoreSettings,
   UserRole,
 } from '../types/erp';
+import { isRouteEnabledForStore } from './businessMode';
 
 export function emailToMemberKey(email: string): string {
   return email
@@ -22,20 +24,29 @@ export const ROLE_LABELS: Record<EffectiveRole, string> = {
   admin: 'Admin',
   manager: 'Manager',
   cashier: 'Cashier',
+  waiter: 'Waiter',
+  kitchen: 'Kitchen Staff',
   warehouse: 'Warehouse',
   viewer: 'Viewer',
 };
 
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   admin: 'Full store access and can manage staff accounts (except other admins).',
-  manager: 'Daily operations, pricing, expenses, refunds, and financial reports.',
-  cashier: 'POS checkout, cash shifts, customer lookup, and receipts.',
-  warehouse: 'Products catalog, inventory FIFO adjustments, purchases, and suppliers.',
+  manager: 'Daily operations, tables, menu, pricing, expenses, refunds, and reports.',
+  cashier: 'POS checkout, cash shifts, split bills, customer lookup, and receipts.',
+  waiter: 'Floor plan, table orders, modifiers, course firing, and QR table orders.',
+  kitchen: 'Kitchen Display System (KDS) station queue and order prep status updates.',
+  warehouse: 'Products catalog, inventory FIFO/recipes, purchases, and suppliers.',
   viewer: 'Read-only visibility into dashboards, sales, catalog, and reports.',
 };
 
 export const ALL_PERMISSION_KEYS: (keyof RolePermissions)[] = [
   'pos',
+  'tables',
+  'kitchen',
+  'menu',
+  'recipes',
+  'qrOrdering',
   'sales',
   'refund',
   'products',
@@ -55,6 +66,11 @@ export const ALL_PERMISSION_KEYS: (keyof RolePermissions)[] = [
 
 export const PERMISSION_LABELS: Record<keyof RolePermissions, string> = {
   pos: 'POS Checkout',
+  tables: 'Tables & Floor Plan',
+  kitchen: 'Kitchen Display (KDS)',
+  menu: 'Menu & Modifiers',
+  recipes: 'Recipes & Ingredients',
+  qrOrdering: 'QR & Online Orders',
   sales: 'Sales History',
   refund: 'Process Refunds',
   products: 'Manage Products',
@@ -74,6 +90,11 @@ export const PERMISSION_LABELS: Record<keyof RolePermissions, string> = {
 
 export const OWNER_PERMISSIONS: RolePermissions = {
   pos: true,
+  tables: true,
+  kitchen: true,
+  menu: true,
+  recipes: true,
+  qrOrdering: true,
   sales: true,
   refund: true,
   products: true,
@@ -95,6 +116,11 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, RolePermissions> = {
   admin: { ...OWNER_PERMISSIONS },
   manager: {
     pos: true,
+    tables: true,
+    kitchen: true,
+    menu: true,
+    recipes: true,
+    qrOrdering: true,
     sales: true,
     refund: true,
     products: true,
@@ -113,6 +139,11 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, RolePermissions> = {
   },
   cashier: {
     pos: true,
+    tables: true,
+    kitchen: false,
+    menu: false,
+    recipes: false,
+    qrOrdering: true,
     sales: true,
     refund: false,
     products: false,
@@ -129,8 +160,59 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, RolePermissions> = {
     settings: false,
     users: false,
   },
+  waiter: {
+    pos: false,
+    tables: true,
+    kitchen: true,
+    menu: false,
+    recipes: false,
+    qrOrdering: true,
+    sales: false,
+    refund: false,
+    products: false,
+    inventory: false,
+    pricing: false,
+    purchases: false,
+    expenses: false,
+    shifts: false,
+    customers: true,
+    suppliers: false,
+    reports: false,
+    importBackup: false,
+    audit: false,
+    settings: false,
+    users: false,
+  },
+  kitchen: {
+    pos: false,
+    tables: false,
+    kitchen: true,
+    menu: false,
+    recipes: true,
+    qrOrdering: false,
+    sales: false,
+    refund: false,
+    products: false,
+    inventory: false,
+    pricing: false,
+    purchases: false,
+    expenses: false,
+    shifts: false,
+    customers: false,
+    suppliers: false,
+    reports: false,
+    importBackup: false,
+    audit: false,
+    settings: false,
+    users: false,
+  },
   warehouse: {
     pos: false,
+    tables: false,
+    kitchen: false,
+    menu: false,
+    recipes: true,
+    qrOrdering: false,
     sales: false,
     refund: false,
     products: true,
@@ -149,6 +231,11 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, RolePermissions> = {
   },
   viewer: {
     pos: false,
+    tables: true,
+    kitchen: true,
+    menu: true,
+    recipes: true,
+    qrOrdering: false,
     sales: true,
     refund: false,
     products: true,
@@ -171,6 +258,7 @@ export function roleDefaultDiscountCap(role: EffectiveRole): number {
   if (role === 'owner' || role === 'admin') return 100;
   if (role === 'manager') return 25;
   if (role === 'cashier') return 10;
+  if (role === 'waiter') return 5;
   return 0;
 }
 
@@ -178,13 +266,27 @@ export function canAccessRoute(
   route: AppRoute,
   role: EffectiveRole,
   perms: RolePermissions,
+  store?: Partial<StoreSettings> | null,
 ): boolean {
+  if (store && !isRouteEnabledForStore(route, store)) {
+    return false;
+  }
   if (role === 'owner') return true;
   switch (route) {
     case 'dashboard':
       return true;
     case 'pos':
       return perms.pos;
+    case 'tables':
+      return Boolean(perms.tables || perms.pos || role === 'waiter');
+    case 'kitchen':
+      return Boolean(perms.kitchen || role === 'kitchen' || role === 'waiter');
+    case 'menu':
+      return Boolean(perms.menu || perms.products || isManagerUpRole(role));
+    case 'recipes':
+      return Boolean(perms.recipes || perms.inventory || role === 'kitchen' || isManagerUpRole(role));
+    case 'qr_ordering':
+      return Boolean(perms.qrOrdering || perms.tables || perms.pos || isManagerUpRole(role));
     case 'sales':
       return perms.sales;
     case 'products':
@@ -226,7 +328,13 @@ export function canAccessRoute(
   }
 }
 
-export function getDefaultRoute(role: EffectiveRole, perms: RolePermissions): AppRoute {
+export function getDefaultRoute(
+  role: EffectiveRole,
+  perms: RolePermissions,
+  store?: Partial<StoreSettings> | null,
+): AppRoute {
+  if (role === 'kitchen' && canAccessRoute('kitchen', role, perms, store)) return 'kitchen';
+  if (role === 'waiter' && canAccessRoute('tables', role, perms, store)) return 'tables';
   if (role === 'cashier' && perms.pos) return 'pos';
   if (role === 'warehouse' && perms.inventory) return 'inventory';
   return 'dashboard';
@@ -238,4 +346,8 @@ export function isManagerUpRole(role: EffectiveRole): boolean {
 
 export function isOwnerOrAdminRole(role: EffectiveRole): boolean {
   return role === 'owner' || role === 'admin';
+}
+
+export function isRestaurantStaffRole(role: EffectiveRole): boolean {
+  return isManagerUpRole(role) || role === 'cashier' || role === 'waiter' || role === 'kitchen';
 }

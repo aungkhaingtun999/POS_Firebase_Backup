@@ -21,6 +21,12 @@ type TranslationKey =
   | 'nav.saasAdmin'
   | 'nav.audit'
   | 'nav.settings'
+  | 'nav.tables'
+  | 'nav.kitchen'
+  | 'nav.menu'
+  | 'nav.recipes'
+  | 'nav.qrOrdering'
+  | 'group.restaurant'
   | 'group.sales'
   | 'group.catalog'
   | 'group.finance'
@@ -87,6 +93,12 @@ const dict: Record<LanguageCode, Record<TranslationKey, string>> = {
     'nav.saasAdmin': 'Rental Tenants',
     'nav.audit': 'Audit Log',
     'nav.settings': 'Settings',
+    'nav.tables': 'Tables & Floor',
+    'nav.kitchen': 'Kitchen (KDS)',
+    'nav.menu': 'Menu & Modifiers',
+    'nav.recipes': 'Recipes & Ingredients',
+    'nav.qrOrdering': 'QR & Online Orders',
+    'group.restaurant': 'Restaurant',
     'group.sales': 'Sales',
     'group.catalog': 'Catalog',
     'group.finance': 'Finance',
@@ -152,6 +164,12 @@ const dict: Record<LanguageCode, Record<TranslationKey, string>> = {
     'nav.saasAdmin': 'အငှားလိုင်စင် စီမံခန့်ခွဲမှု',
     'nav.audit': 'လုပ်ဆောင်မှုမှတ်တမ်း',
     'nav.settings': 'ဆက်တင်များ',
+    'nav.tables': 'စားပွဲနှင့် နေရာစီမံ',
+    'nav.kitchen': 'မီးဖိုချောင် (KDS)',
+    'nav.menu': 'မီနူးနှင့် အပိုထည့်စရာ',
+    'nav.recipes': 'ဟင်းချက်ပစ္စည်းနှင့် Recipe',
+    'nav.qrOrdering': 'QR နှင့် အွန်လိုင်းမှာစာ',
+    'group.restaurant': 'စားသောက်ဆိုင်',
     'group.sales': 'အရောင်းပိုင်း',
     'group.catalog': 'ကုန်ပစ္စည်းပိုင်း',
     'group.finance': 'ဘဏ္ဍာရေး',

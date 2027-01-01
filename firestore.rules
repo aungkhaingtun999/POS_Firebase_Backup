@@ -162,6 +162,10 @@ service cloud.firestore {
       return isStoreWriter(storeId) || (!isPlatformAdmin() && isActiveMember(storeId) && memberRole(storeId) in ['admin', 'manager', 'warehouse']);
     }
 
+    function isRestaurantStaff(storeId) {
+      return isStoreWriter(storeId) || (!isPlatformAdmin() && isActiveMember(storeId) && memberRole(storeId) in ['admin', 'manager', 'cashier', 'waiter', 'kitchen']);
+    }
+
     function licenseIsSyncActive(lic) {
       return ('syncEnabled' in lic)
         && lic.syncEnabled == true
@@ -233,7 +237,7 @@ service cloud.firestore {
     // Entity validation blueprints (ownerId must always equal parent storeId)
     function isValidStore(data, storeId) {
       return data.keys().hasAll(['ownerId', 'name', 'currency', 'taxRate', 'lowStockThreshold', 'sampleSeeded', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'nameMm', 'phone', 'address', 'currency', 'taxRate', 'taxMode', 'taxLabel', 'taxRegistrationNo', 'lowStockThreshold', 'stockMethod', 'expiryAlertDays', 'receiptFooter', 'language', 'paymentAccounts', 'adminPinHash', 'adminPinSalt', 'lockEnabled', 'approvalPolicy', 'sampleSeeded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'nameMm', 'phone', 'address', 'currency', 'taxRate', 'taxMode', 'taxLabel', 'taxRegistrationNo', 'lowStockThreshold', 'stockMethod', 'expiryAlertDays', 'receiptFooter', 'language', 'paymentAccounts', 'adminPinHash', 'adminPinSalt', 'lockEnabled', 'approvalPolicy', 'businessType', 'enabledFeatures', 'serviceChargePct', 'defaultTipPresets', 'sampleSeeded', 'createdAt', 'updatedAt'])
         && data.ownerId == storeId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && optStr(data, 'nameMm', 160)
@@ -254,6 +258,10 @@ service cloud.firestore {
         && optStr(data, 'adminPinSalt', 64)
         && (!( 'lockEnabled' in data) || data.lockEnabled is bool)
         && (!( 'approvalPolicy' in data) || (data.approvalPolicy is map && data.approvalPolicy.size() <= 16))
+        && (!('businessType' in data) || data.businessType in ['retail', 'restaurant'])
+        && (!('enabledFeatures' in data) || (data.enabledFeatures is map && data.enabledFeatures.size() <= 20))
+        && (!('serviceChargePct' in data) || (data.serviceChargePct is number && data.serviceChargePct >= 0 && data.serviceChargePct <= 30))
+        && (!('defaultTipPresets' in data) || (data.defaultTipPresets is list && data.defaultTipPresets.size() <= 8))
         && data.sampleSeeded is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -266,9 +274,9 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && optStr(data, 'phone', 40)
-        && data.role in ['admin', 'manager', 'cashier', 'warehouse', 'viewer']
+        && data.role in ['admin', 'manager', 'cashier', 'waiter', 'kitchen', 'warehouse', 'viewer']
         && data.status in ['active', 'suspended']
-        && data.permissions is map && data.permissions.size() <= 24
+        && data.permissions is map && data.permissions.size() <= 32
         && data.maxDiscountPct is number && data.maxDiscountPct >= 0 && data.maxDiscountPct <= 100
         && (!( 'assignedWarehouseId' in data) || isValidId(data.assignedWarehouseId))
         && optStr(data, 'pinHash', 128)
@@ -287,7 +295,7 @@ service cloud.firestore {
         && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
         && isValidId(data.memberId)
-        && data.role in ['admin', 'manager', 'cashier', 'warehouse', 'viewer']
+        && data.role in ['admin', 'manager', 'cashier', 'waiter', 'kitchen', 'warehouse', 'viewer']
         && data.status in ['active', 'suspended']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -587,7 +595,7 @@ service cloud.firestore {
 
     function isValidProduct(data, storeId) {
       return data.keys().hasAll(['ownerId', 'sku', 'name', 'categoryId', 'unit', 'retailPrice', 'wholesalePrice', 'lastCost', 'stock', 'minStock', 'isActive', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'sku', 'barcode', 'name', 'nameMm', 'categoryId', 'unit', 'retailPrice', 'wholesalePrice', 'lastCost', 'stock', 'minStock', 'imageUrl', 'brand', 'batchNo', 'mfgDate', 'expiryDate', 'location', 'supplierName', 'description', 'isActive', 'version', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sku', 'barcode', 'name', 'nameMm', 'categoryId', 'unit', 'retailPrice', 'wholesalePrice', 'lastCost', 'stock', 'minStock', 'imageUrl', 'brand', 'batchNo', 'mfgDate', 'expiryDate', 'location', 'supplierName', 'description', 'isActive', 'itemType', 'variants', 'station', 'course', 'allergens', 'prepTimeMinutes', 'modifierGroups', 'recipe', 'version', 'createdAt', 'updatedAt'])
         && data.ownerId == storeId
         && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
         && optStr(data, 'barcode', 64)
@@ -609,6 +617,14 @@ service cloud.firestore {
         && optStr(data, 'supplierName', 120)
         && optStr(data, 'description', 300)
         && data.isActive is bool
+        && (!('itemType' in data) || data.itemType in ['retail', 'menu'])
+        && (!('variants' in data) || (data.variants is list && data.variants.size() <= 40))
+        && (!('station' in data) || data.station in ['hot', 'cold', 'drinks', 'grill', 'bar'])
+        && (!('course' in data) || data.course in ['drink', 'starter', 'main', 'dessert'])
+        && (!('allergens' in data) || (data.allergens is list && data.allergens.size() <= 16))
+        && (!('prepTimeMinutes' in data) || (data.prepTimeMinutes is number && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 180))
+        && (!('modifierGroups' in data) || (data.modifierGroups is list && data.modifierGroups.size() <= 12))
+        && (!('recipe' in data) || (data.recipe is list && data.recipe.size() <= 30))
         && optNum(data, 'version')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -670,7 +686,7 @@ service cloud.firestore {
 
     function isValidSale(data, storeId) {
       return data.keys().hasAll(['ownerId', 'invoiceNo', 'warehouseId', 'pricingTier', 'items', 'subtotal', 'discountAmount', 'taxAmount', 'total', 'totalCogs', 'grossProfit', 'refundedAmount', 'paymentMethod', 'status', 'saleDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'invoiceNo', 'warehouseId', 'customerId', 'customerName', 'cashierName', 'cashierEmail', 'pricingTier', 'saleType', 'manualModeOverride', 'items', 'subtotal', 'lineDiscountTotal', 'discountAmount', 'discountType', 'discountValue', 'discountReason', 'taxRate', 'taxMode', 'taxLabel', 'taxableAmount', 'taxExempt', 'taxExemptReason', 'taxAmount', 'total', 'totalCogs', 'grossProfit', 'refundedAmount', 'paymentMethod', 'splitPayments', 'paymentRef', 'cashReceived', 'changeGiven', 'status', 'note', 'voidReason', 'voidedAtMs', 'approvalRequestId', 'idempotencyKey', 'version', 'saleDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'invoiceNo', 'warehouseId', 'customerId', 'customerName', 'cashierName', 'cashierEmail', 'pricingTier', 'saleType', 'manualModeOverride', 'items', 'subtotal', 'lineDiscountTotal', 'discountAmount', 'discountType', 'discountValue', 'discountReason', 'taxRate', 'taxMode', 'taxLabel', 'taxableAmount', 'taxExempt', 'taxExemptReason', 'taxAmount', 'total', 'totalCogs', 'grossProfit', 'refundedAmount', 'paymentMethod', 'splitPayments', 'paymentRef', 'cashReceived', 'changeGiven', 'status', 'note', 'voidReason', 'voidedAtMs', 'approvalRequestId', 'idempotencyKey', 'orderType', 'tableId', 'tableName', 'kitchenOrderId', 'serviceChargeAmount', 'tipAmount', 'guestCount', 'splitBillMode', 'externalOrderRef', 'version', 'saleDate', 'createdAt', 'updatedAt'])
         && data.ownerId == storeId
         && data.invoiceNo is string && data.invoiceNo.size() >= 1 && data.invoiceNo.size() <= 48
         && isValidId(data.warehouseId)
@@ -709,7 +725,93 @@ service cloud.firestore {
         && (!('voidedAtMs' in data) || isOptNumVal(data.voidedAtMs))
         && (!('approvalRequestId' in data) || isValidId(data.approvalRequestId))
         && isStrMax(data.get('idempotencyKey', ''), 120)
+        && (!('orderType' in data) || data.orderType in ['retail', 'dine_in', 'takeaway', 'delivery', 'qr_order'])
+        && (!('tableId' in data) || isStrMax(data.tableId, 80))
+        && (!('tableName' in data) || isStrMax(data.tableName, 100))
+        && (!('kitchenOrderId' in data) || isStrMax(data.kitchenOrderId, 80))
+        && isNonNegNum(data.get('serviceChargeAmount', 0), 10000000000)
+        && isNonNegNum(data.get('tipAmount', 0), 10000000000)
+        && (!('guestCount' in data) || (data.guestCount is number && data.guestCount >= 1 && data.guestCount <= 200))
+        && (!('splitBillMode' in data) || data.splitBillMode in ['none', 'by_item', 'by_amount'])
+        && (!('externalOrderRef' in data) || isStrMax(data.externalOrderRef, 80))
         && (!('version' in data) || isOptNumVal(data.version));
+    }
+
+    function isValidRestaurantTable(data, storeId) {
+      return data.keys().hasAll(['ownerId', 'code', 'name', 'zone', 'seats', 'status', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'code', 'name', 'zone', 'seats', 'status', 'sortOrder', 'activeOrderId', 'activeGuestCount', 'occupiedSinceMs', 'mergedWithTableIds', 'isActive', 'createdAt', 'updatedAt'])
+        && data.ownerId == storeId
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 24
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.zone is string && data.zone.size() >= 1 && data.zone.size() <= 40
+        && data.seats is number && data.seats >= 1 && data.seats <= 40
+        && data.status in ['free', 'occupied', 'cleaning', 'reserved']
+        && (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000))
+        && (!('activeOrderId' in data) || isStrMax(data.activeOrderId, 80))
+        && (!('activeGuestCount' in data) || (data.activeGuestCount is number && data.activeGuestCount >= 0 && data.activeGuestCount <= 200))
+        && (!('occupiedSinceMs' in data) || isNonNegNum(data.occupiedSinceMs, 9999999999999))
+        && (!('mergedWithTableIds' in data) || (data.mergedWithTableIds is list && data.mergedWithTableIds.size() <= 20))
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKitchenOrder(data, storeId) {
+      return data.keys().hasAll(['ownerId', 'orderNo', 'orderType', 'source', 'items', 'status', 'paidStatus', 'subtotal', 'discountAmount', 'serviceChargePct', 'serviceChargeAmount', 'taxAmount', 'tipAmount', 'total', 'paidAmount', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'orderNo', 'orderType', 'source', 'externalOrderRef', 'tableId', 'tableName', 'guestCount', 'customerName', 'customerPhone', 'deliveryAddress', 'waiterName', 'waiterEmail', 'items', 'status', 'firedCourses', 'paidStatus', 'saleIds', 'subtotal', 'discountAmount', 'serviceChargePct', 'serviceChargeAmount', 'taxAmount', 'tipAmount', 'total', 'paidAmount', 'note', 'startedAtMs', 'readyAtMs', 'servedAtMs', 'closedAtMs', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && data.ownerId == storeId
+        && data.orderNo is string && data.orderNo.size() >= 1 && data.orderNo.size() <= 48
+        && data.orderType in ['dine_in', 'takeaway', 'delivery', 'qr_order']
+        && data.source in ['pos', 'qr_table', 'grabfood', 'foodpanda', 'web', 'api']
+        && (!('externalOrderRef' in data) || isStrMax(data.externalOrderRef, 80))
+        && (!('tableId' in data) || isStrMax(data.tableId, 80))
+        && (!('tableName' in data) || isStrMax(data.tableName, 100))
+        && (!('guestCount' in data) || (data.guestCount is number && data.guestCount >= 1 && data.guestCount <= 200))
+        && optStr(data, 'customerName', 80)
+        && optStr(data, 'customerPhone', 40)
+        && optStr(data, 'deliveryAddress', 200)
+        && optStr(data, 'waiterName', 100)
+        && optStr(data, 'waiterEmail', 120)
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && data.status in ['pending', 'preparing', 'ready', 'served', 'cancelled']
+        && (!('firedCourses' in data) || (data.firedCourses is list && data.firedCourses.size() <= 8))
+        && data.paidStatus in ['unpaid', 'partial', 'paid', 'voided']
+        && (!('saleIds' in data) || (data.saleIds is list && data.saleIds.size() <= 20))
+        && isNonNegNum(data.subtotal, 10000000000)
+        && isNonNegNum(data.discountAmount, 10000000000)
+        && data.serviceChargePct is number && data.serviceChargePct >= 0 && data.serviceChargePct <= 30
+        && isNonNegNum(data.serviceChargeAmount, 10000000000)
+        && isNonNegNum(data.taxAmount, 10000000000)
+        && isNonNegNum(data.tipAmount, 10000000000)
+        && isNonNegNum(data.total, 10000000000)
+        && isNonNegNum(data.paidAmount, 10000000000)
+        && optStr(data, 'note', 240)
+        && isOptNumVal(data.get('startedAtMs', 0))
+        && isOptNumVal(data.get('readyAtMs', 0))
+        && isOptNumVal(data.get('servedAtMs', 0))
+        && isOptNumVal(data.get('closedAtMs', 0))
+        && data.createdAtMs is number && data.createdAtMs > 0
+        && data.updatedAtMs is number && data.updatedAtMs > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIngredient(data, storeId) {
+      return data.keys().hasAll(['ownerId', 'sku', 'name', 'unit', 'stock', 'minStock', 'unitCost', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sku', 'name', 'nameMm', 'unit', 'stock', 'minStock', 'unitCost', 'supplierName', 'category', 'isActive', 'createdAt', 'updatedAt'])
+        && data.ownerId == storeId
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 48
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && optStr(data, 'nameMm', 120)
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
+        && data.stock is number && data.stock >= -1000000 && data.stock <= 100000000
+        && data.minStock is number && data.minStock >= 0 && data.minStock <= 100000000
+        && data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 1000000000
+        && optStr(data, 'supplierName', 100)
+        && optStr(data, 'category', 60)
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidPurchase(data, storeId) {
@@ -1603,7 +1705,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(licensePath(storeId))
         && (
-          (isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin']) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameMm', 'phone', 'address', 'currency', 'taxRate', 'taxMode', 'taxLabel', 'taxRegistrationNo', 'lowStockThreshold', 'stockMethod', 'expiryAlertDays', 'receiptFooter', 'language', 'paymentAccounts', 'approvalPolicy', 'updatedAt']))
+          (isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin']) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameMm', 'phone', 'address', 'currency', 'taxRate', 'taxMode', 'taxLabel', 'taxRegistrationNo', 'lowStockThreshold', 'stockMethod', 'expiryAlertDays', 'receiptFooter', 'language', 'paymentAccounts', 'approvalPolicy', 'businessType', 'enabledFeatures', 'serviceChargePct', 'defaultTipPresets', 'updatedAt']))
           || (isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, []) && incoming().diff(existing()).affectedKeys().hasOnly(['adminPinHash', 'adminPinSalt', 'lockEnabled', 'updatedAt']))
           || (isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, []) && incoming().diff(existing()).affectedKeys().hasOnly(['lockEnabled', 'updatedAt']))
           || (isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, []) && incoming().diff(existing()).affectedKeys().hasOnly(['sampleSeeded', 'updatedAt']))
@@ -1734,7 +1836,7 @@ service cloud.firestore {
               && incoming().stock is number && incoming().stock >= 0 && incoming().stock <= 100000000
               && incoming().lastCost is number && incoming().lastCost >= 0 && incoming().lastCost <= 1000000000
               && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'warehouse']))
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'barcode', 'name', 'nameMm', 'categoryId', 'unit', 'retailPrice', 'wholesalePrice', 'lastCost', 'minStock', 'imageUrl', 'brand', 'batchNo', 'mfgDate', 'expiryDate', 'location', 'supplierName', 'description', 'isActive', 'version', 'updatedAt'])
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'barcode', 'name', 'nameMm', 'categoryId', 'unit', 'retailPrice', 'wholesalePrice', 'lastCost', 'minStock', 'imageUrl', 'brand', 'batchNo', 'mfgDate', 'expiryDate', 'location', 'supplierName', 'description', 'isActive', 'itemType', 'variants', 'station', 'course', 'allergens', 'prepTimeMinutes', 'modifierGroups', 'recipe', 'version', 'updatedAt'])
               && isValidProduct(incoming(), storeId)
               && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'warehouse']))
           );
@@ -2496,6 +2598,85 @@ service cloud.firestore {
             && isDocInTenant(storeId)
             && (canSell(storeId) || canPlatformAdminPurgeStore(storeId));
         }
+      }
+
+      // Restaurant Tables (floor plan & status)
+      match /tables/{tableId} {
+        allow get: if isValidId(tableId) && isStoreMember(storeId) && isMissingOrInTenant(storeId);
+        allow list: if isStoreMember(storeId);
+        allow create: if isValidId(tableId)
+          && isValidRestaurantTable(incoming(), storeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(licensePath(storeId))
+          && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager']);
+        allow update: if isValidId(tableId)
+          && isDocInTenant(storeId)
+          && isValidRestaurantTable(incoming(), storeId)
+          && incoming().ownerId == storeId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(licensePath(storeId))
+          && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'cashier', 'waiter', 'kitchen']);
+        allow delete: if isValidId(tableId)
+          && isDocInTenant(storeId)
+          && ((isManagerUp(storeId) && isTenantSyncAuthorized(storeId)) || canPlatformAdminPurgeStore(storeId));
+      }
+
+      // Kitchen / Table / Takeaway / Delivery / QR Orders (KDS)
+      match /kitchenOrders/{orderId} {
+        allow get: if isValidId(orderId) && isStoreMember(storeId) && isMissingOrInTenant(storeId);
+        allow list: if isStoreMember(storeId);
+        allow create: if isValidId(orderId)
+          && isValidKitchenOrder(incoming(), storeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(licensePath(storeId))
+          && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'cashier', 'waiter', 'kitchen']);
+        allow update: if isValidId(orderId)
+          && isDocInTenant(storeId)
+          && isValidKitchenOrder(incoming(), storeId)
+          && incoming().ownerId == storeId
+          && incoming().ownerId == existing().ownerId
+          && incoming().orderNo == existing().orderNo
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(licensePath(storeId))
+          && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'cashier', 'waiter', 'kitchen']);
+        allow delete: if isValidId(orderId)
+          && isDocInTenant(storeId)
+          && ((isManagerUp(storeId) && isTenantSyncAuthorized(storeId)) || canPlatformAdminPurgeStore(storeId));
+      }
+
+      // Restaurant Ingredients & Auto-Deduction Stock
+      match /ingredients/{ingredientId} {
+        allow get: if isValidId(ingredientId) && isStoreMember(storeId) && isMissingOrInTenant(storeId);
+        allow list: if isStoreMember(storeId);
+        allow create: if isValidId(ingredientId)
+          && isValidIngredient(incoming(), storeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(licensePath(storeId))
+          && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'warehouse', 'kitchen']);
+        allow update: if isValidId(ingredientId)
+          && isDocInTenant(storeId)
+          && isValidIngredient(incoming(), storeId)
+          && incoming().ownerId == storeId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(licensePath(storeId))
+          && (
+            isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'warehouse', 'kitchen'])
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+              && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['cashier'])
+            )
+          );
+        allow delete: if isValidId(ingredientId)
+          && isDocInTenant(storeId)
+          && ((isManagerUp(storeId) && isTenantSyncAuthorized(storeId)) || canPlatformAdminPurgeStore(storeId));
       }
     }
   }

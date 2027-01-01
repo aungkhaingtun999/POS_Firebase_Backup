@@ -22,6 +22,7 @@ import { ReportExportModal } from '../components/ReportExportModal';
 import { SalesAnalyticsPanel } from '../components/SalesAnalyticsPanel';
 import { TaxDiscountReportPanel } from '../components/TaxDiscountReportPanel';
 import { AccountingReconciliationPanel } from '../components/AccountingReconciliationPanel';
+import { RestaurantReportsPanel } from '../components/RestaurantReportsPanel';
 import { summarizeExpiryAlerts } from '../lib/expiry';
 import {
   buildWarehouseBalancesCsv,
@@ -68,6 +69,7 @@ import type {
   FifoLot,
   InventoryMovement,
   JournalEntry,
+  KitchenOrder,
   PaymentMethod,
   Product,
   Purchase,
@@ -101,6 +103,7 @@ interface ReportsViewProps {
   movements?: InventoryMovement[];
   cashDrawerTransactions?: CashDrawerTransaction[];
   warehouses?: Warehouse[];
+  kitchenOrders?: KitchenOrder[];
   canReverseEntries?: boolean;
 }
 
@@ -117,7 +120,8 @@ type ReportTab =
   | 'purchases'
   | 'parties'
   | 'inventory'
-  | 'shifts';
+  | 'shifts'
+  | 'restaurant';
 type RangePreset = 'today' | '7d' | '30d' | 'month' | 'all' | 'custom';
 
 const CHART_COLORS = [
@@ -180,6 +184,7 @@ export function ReportsView({
   movements = [],
   cashDrawerTransactions = [],
   warehouses = [],
+  kitchenOrders = [],
   canReverseEntries = false,
 }: ReportsViewProps) {
   const [tab, setTab] = useState<ReportTab>('pnl');
@@ -1264,6 +1269,9 @@ export function ReportsView({
     { id: 'parties', label: 'Receivables & Payables' },
     { id: 'inventory', label: 'Inventory & Expiry' },
     { id: 'shifts', label: 'Shifts (Z-Reports)' },
+    ...(store.businessType === 'restaurant' || kitchenOrders.length > 0
+      ? [{ id: 'restaurant' as ReportTab, label: 'Restaurant' }]
+      : []),
   ];
 
   const printableSections = useMemo(() => {
@@ -2603,6 +2611,15 @@ export function ReportsView({
               </table>
             </div>
           </div>
+        )}
+
+        {tab === 'restaurant' && (
+          <RestaurantReportsPanel
+            orders={kitchenOrders}
+            sales={filteredSales}
+            currency={store.currency}
+            lang={store.language ?? 'en'}
+          />
         )}
 
         {tab === 'shifts' && (

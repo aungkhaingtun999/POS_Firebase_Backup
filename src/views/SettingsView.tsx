@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useCriticalAction } from '../components/CriticalActionModal';
 import { MultiDeviceSyncCard } from '../components/MultiDeviceSyncCard';
+import { BusinessModeCard } from '../components/settings/BusinessModeCard';
 import { WarehousesManagerCard } from '../components/settings/WarehousesManagerCard';
 import { useSyncState } from '../components/SyncStatusControl';
 import {
@@ -356,6 +357,7 @@ export function SettingsView({
 
   return (
     <div className="space-y-6 max-w-4xl">
+      <BusinessModeCard store={store} lang={store.language ?? language} onSaved={onSaved} />
       <form onSubmit={handleSave} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>

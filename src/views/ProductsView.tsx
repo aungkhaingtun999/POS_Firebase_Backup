@@ -7,6 +7,7 @@ import {
   HardDrive,
   ImagePlus,
   Images,
+  Layers,
   Pencil,
   Plus,
   ScanBarcode,
@@ -19,6 +20,8 @@ import { BulkImageUploadModal } from '../components/BulkImageUploadModal';
 import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
 import { useCriticalAction } from '../components/CriticalActionModal';
 import { ProductImage } from '../components/ProductImage';
+import { RetailVariantsModal } from '../components/RetailVariantsModal';
+import { isFeatureEnabled } from '../lib/businessMode';
 import { getDaysUntilExpiry, getExpiryStatus } from '../lib/expiry';
 import { exportToCsv, formatMoney, formatNumber } from '../lib/format';
 import { t } from '../lib/i18n';
@@ -73,6 +76,7 @@ export function ProductsView({
   const [photoFilter, setPhotoFilter] = useState<'all' | 'with_photo' | 'missing'>('all');
   const [showBulkImages, setShowBulkImages] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
+  const [variantProduct, setVariantProduct] = useState<Product | null>(null);
   const [showProductModal, setShowProductModal] = useState(false);
   const [showCatModal, setShowCatModal] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -674,6 +678,19 @@ export function ProductsView({
                         )}
                         {!readOnly && (
                           <>
+                            {isFeatureEnabled(store, 'variants') && (
+                              <button
+                                type="button"
+                                onClick={() => setVariantProduct(p)}
+                                title={lang === 'my' ? 'အရွယ်/အရောင် Variants' : 'Manage variants (size/color)'}
+                                className="inline-flex items-center gap-1 px-1.5 py-1 text-[10px] font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                              >
+                                <Layers className="w-3.5 h-3.5" />
+                                {(p.variants?.length ?? 0) > 0 && (
+                                  <span className="tabular-nums">{p.variants!.length}</span>
+                                )}
+                              </button>
+                            )}
                             <button
                               onClick={() => openEdit(p)}
                               aria-label="Edit product"
@@ -713,6 +730,14 @@ export function ProductsView({
           </div>
         )}
       </div>
+
+      {variantProduct && (
+        <RetailVariantsModal
+          storeId={store.id}
+          product={variantProduct}
+          onClose={() => setVariantProduct(null)}
+        />
+      )}
 
       {/* Product Modal */}
       {showProductModal && (

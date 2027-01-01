@@ -39,6 +39,20 @@ export interface PaymentAccountConfig {
   accountNo: string;
 }
 
+export type BusinessType = 'retail' | 'restaurant';
+
+export interface StoreFeatureFlags {
+  variants: boolean;
+  barcodeScan: boolean;
+  menuModifiers: boolean;
+  tableManagement: boolean;
+  kds: boolean;
+  courseFiring: boolean;
+  splitBillAndTips: boolean;
+  recipes: boolean;
+  qrOrdering: boolean;
+}
+
 export interface StoreSettings {
   id: string;
   ownerId: string;
@@ -46,6 +60,10 @@ export interface StoreSettings {
   nameMm?: string;
   phone?: string;
   address?: string;
+  businessType?: BusinessType;
+  enabledFeatures?: Partial<StoreFeatureFlags>;
+  serviceChargePct?: number;
+  defaultTipPresets?: number[];
   currency: CurrencyCode;
   taxRate: number;
   taxMode?: 'exclusive' | 'inclusive';
@@ -90,6 +108,46 @@ export interface Warehouse {
   updatedAt?: unknown;
 }
 
+export interface ProductVariant {
+  id: string;
+  label: string;
+  size?: string;
+  color?: string;
+  sku: string;
+  barcode?: string;
+  priceDelta: number;
+  stock: number;
+  minStock?: number;
+}
+
+export type KitchenStation = 'hot' | 'cold' | 'drinks' | 'grill' | 'bar';
+export type CourseType = 'starter' | 'main' | 'dessert' | 'drink';
+
+export interface ModifierOption {
+  id: string;
+  name: string;
+  nameMm?: string;
+  priceDelta: number;
+  isDefault?: boolean;
+}
+
+export interface ModifierGroup {
+  id: string;
+  name: string;
+  nameMm?: string;
+  required: boolean;
+  multiSelect: boolean;
+  maxSelect?: number;
+  options: ModifierOption[];
+}
+
+export interface RecipeIngredientLink {
+  ingredientId: string;
+  ingredientName: string;
+  unit: string;
+  qtyPerUnit: number;
+}
+
 export interface Product {
   id: string;
   ownerId: string;
@@ -114,6 +172,15 @@ export interface Product {
   description?: string;
   isActive: boolean;
   version?: number;
+  // Retail variants & restaurant menu extensions
+  itemType?: 'retail' | 'menu';
+  variants?: ProductVariant[];
+  station?: KitchenStation;
+  course?: CourseType;
+  allergens?: string[];
+  prepTimeMinutes?: number;
+  modifierGroups?: ModifierGroup[];
+  recipe?: RecipeIngredientLink[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -300,6 +367,16 @@ export interface Sale {
   approvalRequestId?: string;
   idempotencyKey?: string;
   version?: number;
+  // Restaurant / omnichannel order metadata
+  orderType?: OrderType;
+  tableId?: string;
+  tableName?: string;
+  kitchenOrderId?: string;
+  serviceChargeAmount?: number;
+  tipAmount?: number;
+  guestCount?: number;
+  splitBillMode?: 'none' | 'by_item' | 'by_amount';
+  externalOrderRef?: string;
   saleDate: string;
   createdAt?: { seconds: number; nanoseconds: number } | unknown;
   updatedAt?: unknown;
@@ -553,7 +630,14 @@ export interface Shift {
   updatedAt?: unknown;
 }
 
-export type UserRole = 'admin' | 'manager' | 'cashier' | 'warehouse' | 'viewer';
+export type UserRole =
+  | 'admin'
+  | 'manager'
+  | 'cashier'
+  | 'warehouse'
+  | 'waiter'
+  | 'kitchen'
+  | 'viewer';
 export type EffectiveRole = 'owner' | UserRole;
 export type MemberStatus = 'active' | 'suspended';
 
@@ -574,6 +658,12 @@ export interface RolePermissions {
   audit: boolean;
   settings: boolean;
   users: boolean;
+  // Restaurant module permissions (default false for retail-only legacy roles until enabled)
+  tables?: boolean;
+  kitchen?: boolean;
+  menu?: boolean;
+  recipes?: boolean;
+  qrOrdering?: boolean;
 }
 
 export interface StoreMember {
@@ -806,6 +896,11 @@ export interface ApprovalRequest {
 export type AppRoute =
   | 'dashboard'
   | 'pos'
+  | 'tables'
+  | 'kitchen'
+  | 'menu'
+  | 'recipes'
+  | 'qr_ordering'
   | 'sales'
   | 'products'
   | 'inventory'
@@ -998,3 +1093,115 @@ export interface TransferReceiveLine {
   discrepancyNote?: string;
 }
 
+// ============================================================
+// Restaurant & Dual-Mode Entities
+// ============================================================
+
+export type OrderType = 'retail' | 'dine_in' | 'takeaway' | 'delivery' | 'qr_order';
+export type OrderSource = 'pos' | 'qr' | 'grabfood' | 'foodpanda' | 'web';
+export type TableStatus = 'free' | 'occupied' | 'cleaning' | 'reserved';
+export type KitchenOrderStatus = 'pending' | 'preparing' | 'ready' | 'served' | 'cancelled';
+
+export interface SelectedModifier {
+  groupId: string;
+  groupName: string;
+  optionId: string;
+  optionName: string;
+  priceDelta: number;
+}
+
+export interface RestaurantTable {
+  id: string;
+  ownerId: string;
+  code: string;
+  name: string;
+  zone: string;
+  seats: number;
+  status: TableStatus;
+  activeOrderId?: string;
+  activeGuestCount?: number;
+  occupiedSinceMs?: number;
+  mergedWithTableIds?: string[];
+  sortOrder: number;
+  isActive: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface KitchenOrderItem {
+  id: string;
+  productId: string;
+  name: string;
+  nameMm?: string;
+  sku: string;
+  qty: number;
+  unitPrice: number;
+  unitCost: number;
+  station: KitchenStation;
+  course: CourseType;
+  selectedModifiers?: SelectedModifier[];
+  note?: string;
+  status: KitchenOrderStatus;
+  fired: boolean;
+  paidQty?: number;
+  addedAtMs: number;
+  startedAtMs?: number;
+  readyAtMs?: number;
+  servedAtMs?: number;
+}
+
+export interface KitchenOrder {
+  id: string;
+  ownerId: string;
+  orderNo: string;
+  orderType: Exclude<OrderType, 'retail'>;
+  source: OrderSource;
+  externalOrderRef?: string;
+  tableId?: string;
+  tableName?: string;
+  guestCount: number;
+  customerName?: string;
+  customerPhone?: string;
+  deliveryAddress?: string;
+  waiterName?: string;
+  waiterEmail?: string;
+  items: KitchenOrderItem[];
+  status: KitchenOrderStatus;
+  firedCourses: CourseType[];
+  paidStatus: 'unpaid' | 'partial' | 'paid' | 'voided';
+  saleIds?: string[];
+  subtotal: number;
+  discountAmount: number;
+  serviceChargePct: number;
+  serviceChargeAmount: number;
+  taxAmount: number;
+  tipAmount: number;
+  total: number;
+  paidAmount: number;
+  note?: string;
+  createdAtMs: number;
+  startedAtMs?: number;
+  readyAtMs?: number;
+  servedAtMs?: number;
+  closedAtMs?: number;
+  updatedAtMs: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Ingredient {
+  id: string;
+  ownerId: string;
+  sku: string;
+  name: string;
+  nameMm?: string;
+  unit: string;
+  stock: number;
+  minStock: number;
+  unitCost: number;
+  supplierName?: string;
+  category?: string;
+  isActive: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
