@@ -1325,8 +1325,10 @@ export async function ensureDefaultWarehouseIfMissing(
   if (!storeId || !syncManager.isEffectivelyOnline()) return false;
   const whRef = doc(subCol(storeId, 'warehouses'), 'wh_main');
   try {
-    const snap = await readWithTimeout(getDoc(whRef), 5000);
-    if (snap.exists()) return false;
+    const snap = await readWithTimeout(getDocFromServer(whRef), 5000).catch(() =>
+      readWithTimeout(getDoc(whRef), 4000),
+    );
+    if (snap.exists()) return true;
     await commitOfflineSafe(
       setDoc(whRef, {
         ownerId: storeId,
@@ -1334,6 +1336,7 @@ export async function ensureDefaultWarehouseIfMissing(
         name: 'Main Store Warehouse',
         location: (location || 'Yangon HQ').trim().slice(0, 160) || 'Yangon HQ',
         isDefault: true,
+        isActive: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }),
@@ -2588,6 +2591,12 @@ export async function completeSale(params: CompleteSaleParams): Promise<Sale> {
     }
   }
 
+  // Self-heal missing default warehouse before opening the atomic checkout transaction
+  // (covers stores created before Cloud Sync was enabled or after a partial seed).
+  if (warehouse.id === 'wh_main') {
+    await ensureDefaultWarehouseIfMissing(storeId);
+  }
+
   const runCheckoutAttempt = (opts: { includeExtendedMovementMeta: boolean; legacyVersionCompat: boolean }) =>
     retryWithBackoff(
       async () => {
@@ -2653,7 +2662,14 @@ export async function completeSale(params: CompleteSaleParams): Promise<Sale> {
           failingOp = OperationType.GET;
           const warehouseSnap = await tx.get(warehouseRef);
           if (!warehouseSnap.exists()) {
-            throw new Error('Selected warehouse no longer exists. Refresh the POS and try again.');
+            if (warehouse.id === 'wh_main') {
+              throw new Error(
+                'Default warehouse (wh_main) has not been initialized in cloud storage yet. Ask the Store Owner to open Settings or click "Load Sample Data", then refresh POS.',
+              );
+            }
+            throw new Error(
+              'Selected warehouse no longer exists. Please select another active warehouse or refresh the POS.',
+            );
           }
           const liveWarehouse = warehouseSnap.data();
           if (liveWarehouse.ownerId !== storeId) {
@@ -2675,7 +2691,9 @@ export async function completeSale(params: CompleteSaleParams): Promise<Sale> {
             const productRef = doc(subCol(storeId, 'products'), pid);
             const pSnap = await tx.get(productRef);
             if (!pSnap.exists()) {
-              throw new Error(`Product ${pid} no longer exists. Refresh the POS and try again.`);
+              throw new Error(
+                `Product "${pid}" does not exist in cloud storage (it may be cached local trial sample data). Click "Load Sample Data" or refresh POS.`,
+              );
             }
             const pData = pSnap.data();
             const stock = Number(pData.stock);

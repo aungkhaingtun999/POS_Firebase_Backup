@@ -1027,6 +1027,7 @@ function NexoraWorkspace() {
                 scoped.length === 0 &&
                 !isPlatformAdmin &&
                 isOwnerOrAdminRole(role) &&
+                syncManager.isEffectivelyOnline() &&
                 !defaultWhAttemptedRef.current.has(storeId)
               ) {
                 if (mapped.length > 0) {
@@ -1035,7 +1036,9 @@ function NexoraWorkspace() {
                   );
                 }
                 defaultWhAttemptedRef.current.add(storeId);
-                void ensureDefaultWarehouseIfMissing(storeId);
+                void ensureDefaultWarehouseIfMissing(storeId).then((ok) => {
+                  if (!ok) defaultWhAttemptedRef.current.delete(storeId);
+                });
               }
             },
             (error) => {
@@ -1534,6 +1537,12 @@ function NexoraWorkspace() {
     }
     if (isSyncAuthorized) {
       setLocalSampleMode(false);
+      // Clear any leftover local trial sample cache once live cloud sync is authorized
+      // so ghost local-only items / wh_main never mask an unseeded cloud store.
+      if (loadLocalTrialSample(store.id) && offlineQueue.getStoreStats(store.id).total === 0) {
+        clearLocalTrialSample(store.id);
+        offlineStockCache.clearStore(store.id);
+      }
       return;
     }
     const localSample = loadLocalTrialSample(store.id);
@@ -1831,30 +1840,62 @@ function NexoraWorkspace() {
     };
   }, []);
 
+  // Only cache real cloud snapshots — never pollute offlineStockCache with local trial samples.
   useEffect(() => {
-    if (!activeStoreId) return;
+    if (!activeStoreId || localSampleMode || !isSyncAuthorized) return;
     if (products.length > 0) {
       offlineStockCache.saveServerSnapshot(activeStoreId, products, fifoLots);
     }
-  }, [activeStoreId, products, fifoLots]);
+  }, [activeStoreId, localSampleMode, isSyncAuthorized, products, fifoLots]);
 
   useEffect(() => {
-    if (!activeStoreId) return;
+    if (!activeStoreId || localSampleMode || !isSyncAuthorized) return;
     if (warehouses.length > 0) {
       offlineStockCache.saveWarehousesSnapshot(activeStoreId, warehouses);
     }
-  }, [activeStoreId, warehouses]);
+  }, [activeStoreId, localSampleMode, isSyncAuthorized, warehouses]);
+
+  // Retry creating default wh_main if a store became sync-authorized after initial snapshot.
+  useEffect(() => {
+    if (
+      !activeStoreId ||
+      !store ||
+      !isSyncAuthorized ||
+      !warehousesLoaded ||
+      warehouses.length > 0 ||
+      isPlatformAdmin ||
+      isOwnerReadOnly ||
+      !isOwnerOrAdminRole(effectiveRole) ||
+      !syncManager.isEffectivelyOnline() ||
+      defaultWhAttemptedRef.current.has(activeStoreId)
+    ) {
+      return;
+    }
+    defaultWhAttemptedRef.current.add(activeStoreId);
+    void ensureDefaultWarehouseIfMissing(activeStoreId, store.address).then((ok) => {
+      if (!ok) defaultWhAttemptedRef.current.delete(activeStoreId);
+    });
+  }, [
+    activeStoreId,
+    store,
+    isSyncAuthorized,
+    warehousesLoaded,
+    warehouses.length,
+    isPlatformAdmin,
+    isOwnerReadOnly,
+    effectiveRole,
+  ]);
 
   const overlaidStock = useMemo(
     () => offlineStockCache.applyOverlay(activeStoreId || '', products, fifoLots),
     [activeStoreId, products, fifoLots, stockCacheTick],
   );
 
+  // When live cloud sync is online and has confirmed zero warehouses, never mask it with a stale cached wh_main.
   const fallbackCachedWarehouses = useMemo(() => {
     if (warehouses.length > 0 || !activeStoreId) return warehouses;
     if (
       !warehousesLoaded ||
-      overlaidStock.fromLocalSnapshot ||
       !isSyncAuthorized ||
       !syncManager.isEffectivelyOnline()
     ) {
@@ -1862,7 +1903,7 @@ function NexoraWorkspace() {
       if (cached.length > 0) return cached;
     }
     return warehouses;
-  }, [activeStoreId, warehouses, warehousesLoaded, overlaidStock.fromLocalSnapshot, isSyncAuthorized, stockCacheTick]);
+  }, [activeStoreId, warehouses, warehousesLoaded, isSyncAuthorized, stockCacheTick]);
 
   const mergedSyncConflicts = useMemo(
     () => syncConflictsStore.mergeCloudAndLocalConflicts(activeStoreId || '', cloudSyncConflicts),

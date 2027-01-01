@@ -387,6 +387,17 @@ export function PosView({
   const activeCustomer = customers.find((c) => c.id === selectedCustomerId) ?? null;
   const activeWarehouse =
     warehouses.find((w) => w.id === selectedWarehouseId) ?? warehouses[0];
+
+  useEffect(() => {
+    if (warehouses.length === 0) return;
+    if (!warehouses.some((w) => w.id === selectedWarehouseId)) {
+      const next =
+        (defaultWarehouseId && warehouses.find((w) => w.id === defaultWarehouseId)?.id) ||
+        warehouses.find((w) => w.isDefault)?.id ||
+        warehouses[0]?.id;
+      if (next) setSelectedWarehouseId(next);
+    }
+  }, [warehouses, selectedWarehouseId, defaultWarehouseId]);
   const getMissingWarehouseMessage = () => {
     if (!isSyncAuthorized) {
       return lang === 'my'
