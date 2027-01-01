@@ -40,6 +40,9 @@ export const STORE_BACKUP_COLLECTIONS = [
   'shifts',
   'cashDrawerTransactions',
   'members',
+  'ingredients',
+  'tables',
+  'kitchenOrders',
 ] as const;
 
 export type StoreBackupCollectionName = (typeof STORE_BACKUP_COLLECTIONS)[number];
@@ -55,6 +58,9 @@ export const RESTORE_COLLECTION_ORDER: readonly StoreBackupCollectionName[] = [
   'pricingRules',
   'expenses',
   'members',
+  'ingredients',
+  'tables',
+  'kitchenOrders',
   'sales',
   'purchases',
   'refunds',
@@ -83,6 +89,9 @@ export const STORE_COLLECTION_LABELS: Record<StoreBackupCollectionName, string> 
   shifts: 'Cash Shifts',
   cashDrawerTransactions: 'Cash Drawer Logs',
   members: 'Staff Members',
+  ingredients: 'Ingredients',
+  tables: 'Restaurant Tables',
+  kitchenOrders: 'Kitchen Orders (KDS)',
 };
 
 const SENSITIVE_FIELDS = new Set([
@@ -683,7 +692,10 @@ const ALLOWED_KEYS_MAP: Record<StoreBackupCollectionName, readonly string[]> = {
     'ownerId', 'sku', 'barcode', 'name', 'nameMm', 'categoryId', 'unit',
     'retailPrice', 'wholesalePrice', 'lastCost', 'stock', 'minStock',
     'imageUrl', 'brand', 'batchNo', 'mfgDate', 'expiryDate', 'location',
-    'supplierName', 'description', 'isActive', 'createdAt', 'updatedAt',
+    'supplierName', 'description', 'isActive',
+    'itemType', 'variants', 'station', 'course', 'allergens',
+    'prepTimeMinutes', 'modifierGroups', 'recipe',
+    'createdAt', 'updatedAt',
   ],
   fifoLots: [
     'ownerId', 'productId', 'warehouseId', 'sourceType', 'sourceRef',
@@ -755,6 +767,26 @@ const ALLOWED_KEYS_MAP: Record<StoreBackupCollectionName, readonly string[]> = {
     'ownerId', 'email', 'displayName', 'phone', 'role', 'status',
     'permissions', 'maxDiscountPct', 'assignedWarehouseId', 'pinHash',
     'pinSalt', 'note', 'createdAt', 'updatedAt',
+  ],
+  ingredients: [
+    'ownerId', 'sku', 'name', 'nameMm', 'unit', 'stock', 'minStock',
+    'unitCost', 'supplierName', 'category', 'isActive',
+    'createdAt', 'updatedAt',
+  ],
+  tables: [
+    'ownerId', 'code', 'name', 'zone', 'seats', 'status', 'sortOrder',
+    'activeOrderId', 'activeGuestCount', 'occupiedSinceMs',
+    'mergedWithTableIds', 'isActive', 'createdAt', 'updatedAt',
+  ],
+  kitchenOrders: [
+    'ownerId', 'orderNo', 'orderType', 'source', 'externalOrderRef',
+    'tableId', 'tableName', 'guestCount', 'customerName', 'customerPhone',
+    'deliveryAddress', 'waiterName', 'waiterEmail', 'items', 'status',
+    'firedCourses', 'paidStatus', 'saleIds', 'subtotal', 'discountAmount',
+    'serviceChargePct', 'serviceChargeAmount', 'taxAmount', 'tipAmount',
+    'total', 'paidAmount', 'note', 'startedAtMs', 'readyAtMs',
+    'servedAtMs', 'closedAtMs', 'createdAtMs', 'updatedAtMs',
+    'createdAt', 'updatedAt',
   ],
 };
 

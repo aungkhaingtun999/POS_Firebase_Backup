@@ -45,6 +45,8 @@ import {
   batchImportSuppliers,
   type ProductImportRow,
 } from '../services/erpAdvancedService';
+import { resolveStoreFeatures } from '../lib/businessMode';
+import { RestaurantBulkImportView } from './RestaurantBulkImportView';
 import type {
   ApprovalActor,
   ApprovalRequest,
@@ -53,6 +55,7 @@ import type {
   Customer,
   Expense,
   FifoLot,
+  Ingredient,
   InventoryMovement,
   PricingRule,
   Product,
@@ -72,6 +75,7 @@ interface ImportExportViewProps {
   categories: Category[];
   warehouses: Warehouse[];
   products: Product[];
+  ingredients?: Ingredient[];
   fifoLots: FifoLot[];
   customers: Customer[];
   suppliers: Supplier[];
@@ -182,6 +186,7 @@ export function ImportExportView({
   categories,
   warehouses,
   products,
+  ingredients = [],
   fifoLots,
   customers,
   suppliers,
@@ -1005,8 +1010,23 @@ export function ImportExportView({
     );
   };
 
+  const restaurantEnabled = useMemo(
+    () => resolveStoreFeatures(store).restaurant,
+    [store],
+  );
+
   return (
     <div className="space-y-6 max-w-6xl">
+      {restaurantEnabled && (
+        <RestaurantBulkImportView
+          store={store}
+          categories={categories}
+          warehouses={warehouses}
+          products={products}
+          ingredients={ingredients}
+        />
+      )}
+
       {/* Batch Excel / CSV Import */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">

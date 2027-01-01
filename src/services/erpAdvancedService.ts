@@ -22,10 +22,13 @@ import { assertTenantScope, toSafeDocId } from '../lib/resilience';
 import { buildShiftVarianceJournalEntry } from '../lib/accounting';
 import type {
   Category,
+  CourseType,
   Customer,
   CustomerTier,
   Expense,
   ExpenseCategory,
+  KitchenStation,
+  ModifierGroup,
   PricingDiscountType,
   PricingRule,
   PricingRuleScope,
@@ -428,6 +431,13 @@ export interface ProductImportRow {
   location?: string;
   supplierName?: string;
   description?: string;
+  // Optional restaurant menu extensions
+  itemType?: 'retail' | 'menu';
+  station?: KitchenStation;
+  course?: CourseType;
+  allergens?: string[];
+  prepTimeMinutes?: number;
+  modifierGroups?: ModifierGroup[];
 }
 
 export async function batchImportProducts(params: {
@@ -507,6 +517,16 @@ export async function batchImportProducts(params: {
         if (row.location?.trim()) upd.location = row.location.trim().slice(0, 80);
         if (row.supplierName?.trim()) upd.supplierName = row.supplierName.trim().slice(0, 120);
         if (row.description?.trim()) upd.description = row.description.trim().slice(0, 300);
+        if (row.itemType) upd.itemType = row.itemType;
+        if (row.station) upd.station = row.station;
+        if (row.course) upd.course = row.course;
+        if (row.allergens && row.allergens.length > 0) upd.allergens = row.allergens.slice(0, 12);
+        if (row.prepTimeMinutes !== undefined) {
+          upd.prepTimeMinutes = Math.max(1, Math.min(180, Math.round(row.prepTimeMinutes)));
+        }
+        if (row.modifierGroups && row.modifierGroups.length > 0) {
+          upd.modifierGroups = row.modifierGroups.slice(0, 10);
+        }
         b.update(doc(subCol(storeId, 'products'), existing.id), upd);
       });
     } else {
@@ -539,6 +559,16 @@ export async function batchImportProducts(params: {
         if (row.location?.trim()) payload.location = row.location.trim().slice(0, 80);
         if (row.supplierName?.trim()) payload.supplierName = row.supplierName.trim().slice(0, 120);
         if (row.description?.trim()) payload.description = row.description.trim().slice(0, 300);
+        if (row.itemType) payload.itemType = row.itemType;
+        if (row.station) payload.station = row.station;
+        if (row.course) payload.course = row.course;
+        if (row.allergens && row.allergens.length > 0) payload.allergens = row.allergens.slice(0, 12);
+        if (row.prepTimeMinutes !== undefined) {
+          payload.prepTimeMinutes = Math.max(1, Math.min(180, Math.round(row.prepTimeMinutes)));
+        }
+        if (row.modifierGroups && row.modifierGroups.length > 0) {
+          payload.modifierGroups = row.modifierGroups.slice(0, 10);
+        }
         b.set(prodRef, payload);
 
         if (qty > 0 && warehouseId) {

@@ -3154,10 +3154,11 @@ function NexoraWorkspace() {
           )}
           {route === 'import_backup' && effectivePermissions.importBackup && (
             <ImportExportView
-              store={store}
+              store={effectiveStore ?? store}
               categories={categories}
               warehouses={warehouses}
               products={products}
+              ingredients={ingredients}
               fifoLots={fifoLots}
               customers={customers}
               suppliers={suppliers}
