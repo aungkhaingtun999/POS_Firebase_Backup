@@ -1,0 +1,27 @@
+appId: com.aktass.erp.pos
+productName: Akt_A_SS ERP & POS
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - public/icon.png
+  - package.json
+win:
+  icon: public/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Akt_A_SS ERP & POS
+  artifactName: Akt_A_SS-ERP-POS-Setup-${version}.exe
+portable:
+  artifactName: Akt_A_SS-ERP-POS-Portable-${version}.exe

@@ -1,0 +1,231 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Noto Sans Myanmar", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", "Noto Sans Myanmar", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #f7f8fa;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+  }
+
+  select {
+    cursor: pointer;
+    transition: none;
+  }
+
+  /* Render all <select> popups inside Chromium's fast top-layer DOM engine (Electron 45 / Chrome 135+)
+     instead of sluggish native Windows HWND popup windows. Older browsers cleanly keep native <select>. */
+  @supports (appearance: base-select) {
+    select,
+    ::picker(select) {
+      appearance: base-select;
+    }
+
+    select {
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      line-height: 1.4;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    select::picker-icon {
+      color: #64748b;
+      font-size: 0.7em;
+      flex-shrink: 0;
+      transition: none;
+    }
+
+    select:open::picker-icon {
+      color: #0f766e;
+    }
+
+    ::picker(select) {
+      background-color: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 0.625rem;
+      box-shadow: 0 12px 28px -8px rgb(15 23 42 / 0.18), 0 4px 10px -4px rgb(15 23 42 / 0.08);
+      padding: 0.25rem;
+      margin-top: 0.25rem;
+      max-height: 18rem;
+      min-width: anchor-size(width);
+      max-width: min(26rem, calc(100vw - 1.5rem));
+      overflow-y: auto;
+    }
+
+    select option {
+      padding: 0.45rem 0.65rem;
+      border-radius: 0.375rem;
+      font-size: 0.8125rem;
+      line-height: 1.35;
+      color: #0f172a;
+      background-color: transparent;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    select option:hover,
+    select option:focus-visible {
+      background-color: #f1f5f9;
+      color: #0f172a;
+      outline: none;
+    }
+
+    select option:checked {
+      background-color: #f0fdfa;
+      color: #0f766e;
+      font-weight: 600;
+    }
+
+    select option::checkmark {
+      color: #0f766e;
+      font-size: 0.8em;
+      order: 2;
+      flex-shrink: 0;
+    }
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #nexora-print-receipt,
+  #nexora-print-receipt *,
+  #nexora-print-barcodes,
+  #nexora-print-barcodes * {
+    visibility: visible;
+  }
+  #nexora-print-receipt {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 80mm;
+    max-width: 100%;
+    padding: 8px;
+    background: #ffffff;
+    color: #000000;
+    box-shadow: none;
+    border: none;
+  }
+  #nexora-print-barcodes {
+    display: grid !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #ffffff;
+    padding: 4mm;
+    gap: 3mm;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  #nexora-print-barcodes.barcode-sheet-a4 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  #nexora-print-barcodes.barcode-sheet-thermal,
+  #nexora-print-barcodes.barcode-sheet-thermal-50 {
+    grid-template-columns: 1fr;
+    width: 50mm;
+    padding: 1mm;
+    gap: 2mm;
+  }
+  #nexora-print-barcodes.barcode-sheet-thermal-40 {
+    grid-template-columns: 1fr;
+    width: 40mm;
+    padding: 1mm;
+    gap: 2mm;
+  }
+  #nexora-print-barcodes.barcode-sheet-custom {
+    display: block !important;
+    padding: 0;
+    gap: 0;
+  }
+  .barcode-print-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .barcode-print-item img {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+  #nexora-print-report,
+  #nexora-print-report * {
+    visibility: visible;
+  }
+  #nexora-print-report {
+    display: block !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #ffffff;
+    color: #0f172a;
+    padding: 0;
+    margin: 0;
+    font-family: var(--font-sans);
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  #nexora-print-report table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9.5px;
+    line-height: 1.35;
+  }
+  #nexora-print-report thead {
+    display: table-header-group;
+  }
+  #nexora-print-report tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  #nexora-print-report th,
+  #nexora-print-report td {
+    border: 1px solid #cbd5e1;
+    padding: 4px 6px;
+    vertical-align: top;
+  }
+  #nexora-print-report th {
+    background-color: #f1f5f9 !important;
+    font-weight: 700;
+    color: #0f172a;
+  }
+  .report-print-section {
+    margin-bottom: 14px;
+    break-inside: auto;
+  }
+  .report-print-section-title {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+}
+
+#nexora-print-report {
+  display: none;
+}
