@@ -1,0 +1,56 @@
+name: Cloudflare Pages build verification
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "public/**"
+      - "docs/CLOUDFLARE_PAGES_DEPLOYMENT.md"
+      - "package.json"
+      - "bun.lock"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - ".github/workflows/cloudflare-pages-check.yml"
+  push:
+    branches:
+      - deploy/cloudflare-pages-static-20270102
+    paths:
+      - "src/**"
+      - "public/**"
+      - "docs/CLOUDFLARE_PAGES_DEPLOYMENT.md"
+      - "package.json"
+      - "bun.lock"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - ".github/workflows/cloudflare-pages-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-pages-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: TypeScript and Vite production build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript check
+        run: bun run lint
+
+      - name: Build static frontend
+        run: bun run build
