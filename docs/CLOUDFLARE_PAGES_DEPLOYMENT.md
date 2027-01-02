@@ -15,11 +15,11 @@ Pages and use these build settings:
 | Production branch | `deploy/cloudflare-pages-static-20270102` for the first isolated rollout; change to `main` only after review/merge |
 | Framework preset | Vite |
 | Root directory | `/` |
-| Build command | `npm run build` |
+| Build command | `bun install --frozen-lockfile && bun run build` |
 | Build output directory | `dist` |
-| Node.js version | `24` |
+| Bun version | `1.4.3` (`BUN_VERSION` environment variable) |
 
-The repository's `public/_redirects` is copied into `dist` by Vite and enables
+The repository's committed `bun.lock` is the dependency source of truth. Use Bun 1.4.3 and frozen-lockfile installs so Cloudflare builds reproduce the tested dependency graph. The GitHub Actions workflow `.github/workflows/cloudflare-pages-check.yml` runs the TypeScript check and production Vite build on changes to the frontend.\n\nThe repository's `public/_redirects` is copied into `dist` by Vite and enables
 client-side SPA routes such as `/customer-display` and `/phone-scanner`.
 The `public/_headers` file adds basic browser security headers.
 
@@ -59,7 +59,7 @@ identify a verified production API origin.
 
 Before treating the Pages deployment as production-ready:
 
-- Confirm the Pages build completes with `npm run build`.
+- Confirm the GitHub Actions `Cloudflare Pages build verification` workflow passes.\n- Confirm the Pages build completes with `bun install --frozen-lockfile && bun run build`.
 - Open the root route and refresh `/customer-display` and `/phone-scanner`.
 - Verify Google sign-in on desktop and mobile, including the redirect return.
 - Verify Firestore access and existing Firebase callable functions.
