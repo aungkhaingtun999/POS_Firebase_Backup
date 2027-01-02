@@ -1,0 +1,58 @@
+name: Firebase Staging verification and hosting deploy
+
+on:
+  push:
+    branches:
+      - test/firebase-hosting-auth-staging-20270102
+    paths:
+      - "src/**"
+      - "public/**"
+      - "firebase*.json"
+      - ".firebaserc"
+      - "package.json"
+      - "bun.lock"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - ".github/workflows/firebase-staging-verify.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-staging-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: TypeScript check
+        run: bun run lint
+      - name: Build for isolated Firebase Staging
+        run: bun run build
+        env:
+          VITE_FIREBASE_TARGET: staging
+      - name: Upload Staging build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: firebase-staging-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Deploy to Firebase Staging
+        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_POS_FIREBASE_BACKUP_STAGING != '' }}
+        uses: w9jds/firebase-action@v13.24.0
+        with:
+          args: deploy --only hosting --project pos-firebase-backup-staging
+        env:
+          GCP_SA_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_POS_FIREBASE_BACKUP_STAGING }}
+      - name: Report deployment not configured
+        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_POS_FIREBASE_BACKUP_STAGING == '' }}
+        run: echo "Build verified; Firebase Hosting deploy skipped because the staging service-account secret is not configured."
