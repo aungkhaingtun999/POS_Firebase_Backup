@@ -20,9 +20,12 @@ import {
   waitForPendingWrites,
   type Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import productionFirebaseConfig from '../../firebase-applet-config.json';
+import stagingFirebaseConfig from '../../firebase-staging-config.json';
 import { syncManager } from './syncManager';
 
+const isStagingTarget = import.meta.env.VITE_FIREBASE_TARGET === 'staging';
+const firebaseConfig = isStagingTarget ? stagingFirebaseConfig : productionFirebaseConfig;
 const app = initializeApp(firebaseConfig);
 
 function clearLegacyFirestoreIndexedDbOnce(): void {
