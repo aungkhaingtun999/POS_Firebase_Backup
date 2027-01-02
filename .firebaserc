@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "pos-firebase-backup-staging",
+    "staging": "pos-firebase-backup-staging"
+  }
+}
