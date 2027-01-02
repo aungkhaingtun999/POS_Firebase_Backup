@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: firebase-staging-${{ github.ref }}
@@ -26,8 +27,6 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    env:
-      FIREBASE_STAGING_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_POS_FIREBASE_BACKUP_STAGING }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -48,17 +47,30 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
-      - name: Authenticate to Google Cloud
-        if: ${{ env.FIREBASE_STAGING_SERVICE_ACCOUNT != '' }}
+      - name: Check staging WIF configuration
+        id: wif
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_STAGING_WIF_PROVIDER }}
+          WIF_SERVICE_ACCOUNT: ${{ vars.GCP_STAGING_SERVICE_ACCOUNT }}
+        run: |
+          if [ -n "$WIF_PROVIDER" ] && [ -n "$WIF_SERVICE_ACCOUNT" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Build verified; Hosting deploy skipped because the Staging Workload Identity Federation repository variables are not configured."
+          fi
+      - name: Authenticate to Google Cloud using GitHub OIDC
+        if: steps.wif.outputs.configured == 'true' && github.ref == 'refs/heads/test/firebase-hosting-auth-staging-20270102'
         uses: google-github-actions/auth@v2
         with:
-          credentials_json: ${{ env.FIREBASE_STAGING_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.GCP_STAGING_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_STAGING_SERVICE_ACCOUNT }}
+      - name: Set up Cloud SDK
+        if: steps.wif.outputs.configured == 'true' && github.ref == 'refs/heads/test/firebase-hosting-auth-staging-20270102'
+        uses: google-github-actions/setup-gcloud@v2
       - name: Install Firebase CLI
-        if: ${{ env.FIREBASE_STAGING_SERVICE_ACCOUNT != '' }}
+        if: steps.wif.outputs.configured == 'true' && github.ref == 'refs/heads/test/firebase-hosting-auth-staging-20270102'
         run: npm install --global firebase-tools
       - name: Deploy only Firebase Hosting to Staging
-        if: ${{ env.FIREBASE_STAGING_SERVICE_ACCOUNT != '' }}
+        if: steps.wif.outputs.configured == 'true' && github.ref == 'refs/heads/test/firebase-hosting-auth-staging-20270102'
         run: firebase deploy --only hosting --project pos-firebase-backup-staging --non-interactive
-      - name: Report deployment not configured
-        if: ${{ env.FIREBASE_STAGING_SERVICE_ACCOUNT == '' }}
-        run: echo "Build verified; Hosting deploy skipped because the staging service-account secret is not configured."
