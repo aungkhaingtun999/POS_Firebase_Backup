@@ -295,18 +295,19 @@ export async function adminReleaseUserSession(
 
 export function subscribeUserSession(
   uid: string,
-  onUpdate: (session: UserSessionLock | null) => void,
+  onUpdate: (session: UserSessionLock | null, meta?: { fromCache: boolean }) => void,
 ): () => void {
   const ref = doc(db, 'userSessions', uid);
   return trackFirestoreListener(
     onSnapshot(
       ref,
       (snap) => {
+        const meta = { fromCache: snap.metadata.fromCache };
         if (!snap.exists()) {
-          onUpdate(null);
+          onUpdate(null, meta);
           return;
         }
-        onUpdate(snap.data() as UserSessionLock);
+        onUpdate(snap.data() as UserSessionLock, meta);
       },
       (err) => {
         if (isSigningOut() || !auth.currentUser) return;

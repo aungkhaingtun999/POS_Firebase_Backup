@@ -76,6 +76,7 @@ import {
   OperationType,
   auth,
   clearTwoFactorSessionFlags,
+  completeGoogleRedirectSignIn,
   db,
   handleFirestoreError,
   isSigningOut,
@@ -163,7 +164,7 @@ import {
   fetchSignupRequestsFromServer,
   fetchTenantLicense,
   fetchTenantLicenseFromServer,
-  findPreApprovedLicenseByEmail,
+  findPreApprovedLicenseByEmailDetailed,
 } from './services/saasService';
 import {
   claimUserSession,
@@ -249,6 +250,7 @@ import { UsersView } from './views/UsersView';
 function NexoraWorkspace() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [redirectError, setRedirectError] = useState<string | null>(null);
   const [ownStoreId, setOwnStoreId] = useState<string | null>(null);
   const [ownStoreReady, setOwnStoreReady] = useState(false);
   const [activeStoreId, setActiveStoreId] = useState<string | null>(null);
@@ -347,10 +349,15 @@ function NexoraWorkspace() {
 
   useEffect(() => {
     void testConnection();
+    void completeGoogleRedirectSignIn().then((res) => {
+      if (res.error) setRedirectError(res.error);
+      else if (res.user) setRedirectError(null);
+    });
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);
       if (currentUser) {
+        setRedirectError(null);
         setOwnStoreReady(false);
         setActiveOperator(null);
         // Reset sync gate before verifying the newly signed-in user's license
@@ -411,27 +418,16 @@ function NexoraWorkspace() {
           setOwnStoreReady(true);
           return;
         }
-        const [preApproved, emailLock] = userEmail
-          ? await Promise.all([
-              findPreApprovedLicenseByEmail(userEmail),
-              fetchOwnTenantEmailLock(userEmail),
-            ])
-          : [null, null];
+        const emailLock = userEmail ? await fetchOwnTenantEmailLock(userEmail) : null;
         if (!active) return;
-        const lockIndicatesDeletedOrOrphaned =
-          Boolean(emailLock) &&
-          (emailLock!.status === 'deleted' || !preApproved || preApproved.status === 'deleted');
-        if (lockIndicatesDeletedOrOrphaned) {
+
+        // Only treat the account as deleted when the lock doc itself explicitly says 'deleted'
+        if (emailLock?.status === 'deleted') {
           clearWorkspaceCache();
-          if (emailLock?.storeId) {
+          if (emailLock.storeId) {
             offlineStockCache.clearStore(emailLock.storeId);
             clearLocalTrialSample(emailLock.storeId);
           }
-          if (preApproved?.storeId) {
-            offlineStockCache.clearStore(preApproved.storeId);
-            clearLocalTrialSample(preApproved.storeId);
-          }
-          setStoreLicense(preApproved);
           setLogoutNotice(
             'session_revoked',
             lang === 'my'
@@ -442,6 +438,7 @@ function NexoraWorkspace() {
           void logOut();
           return;
         }
+
         const cachedWs = loadWorkspaceCache(uid);
         const cacheCheck = isCacheAuthorizedForUser(cachedWs, userEmail);
         if (cacheCheck.reason === 'deleted') {
@@ -460,30 +457,38 @@ function NexoraWorkspace() {
           void logOut();
           return;
         }
+
         const cachedMatchesUser = cacheCheck.allowed && Boolean(cachedWs);
+        const hintStoreId = emailLock?.storeId || (cachedMatchesUser && cachedWs ? cachedWs.storeId : uid);
+        const preApprovedRes = userEmail
+          ? await findPreApprovedLicenseByEmailDetailed(userEmail, hintStoreId)
+          : { license: null, failed: false };
+        if (!active) return;
+        const preApproved = preApprovedRes.license;
+
+        // Only auto-logout when Firestore EXPLICITLY returns status === 'deleted'.
+        // Never logout when a license lookup fails/times out or returns null while emailLock is active.
+        if (preApproved?.status === 'deleted') {
+          clearWorkspaceCache();
+          offlineStockCache.clearStore(preApproved.storeId);
+          clearLocalTrialSample(preApproved.storeId);
+          setStoreLicense(preApproved);
+          setLogoutNotice(
+            'session_revoked',
+            lang === 'my'
+              ? 'ဤဆိုင်အကောင့်ကို ဖျက်သိမ်းပြီး ဝင်ရောက်ခွင့် ပိတ်ထားပါသည်။'
+              : 'This store account has been deleted and all access has been revoked.',
+          );
+          registerBeforeSignOutHook(null);
+          void logOut();
+          return;
+        }
+
         const resolvedId =
           preApproved?.storeId ||
+          emailLock?.storeId ||
           (cachedMatchesUser && cachedWs ? cachedWs.storeId : uid);
         if (preApproved) {
-          const access = verifyTenantAccess(preApproved, {
-            userEmail,
-            allowTrial: true,
-          });
-          if (!access.allowed && (access.reasonCode === 'deleted' || access.reasonCode === 'missing')) {
-            clearWorkspaceCache();
-            offlineStockCache.clearStore(preApproved.storeId);
-            clearLocalTrialSample(preApproved.storeId);
-            setStoreLicense(preApproved);
-            setLogoutNotice(
-              'session_revoked',
-              lang === 'my'
-                ? 'ဤဆိုင်အကောင့်ကို ဖျက်သိမ်းပြီး ဝင်ရောက်ခွင့် ပိတ်ထားပါသည်။'
-                : access.message || 'This store account has been deleted and access has been revoked.',
-            );
-            registerBeforeSignOutHook(null);
-            void logOut();
-            return;
-          }
           setStoreLicense(preApproved);
         } else if (cachedMatchesUser && cachedWs?.license) {
           setStoreLicense(cachedWs.license);
@@ -847,14 +852,20 @@ function NexoraWorkspace() {
   useEffect(() => {
     if (sessionCheckState !== 'allowed' || !uid || !activeSession?.sessionId) return;
     const mySid = activeSession.sessionId;
+    const myClaimAtMs = activeSession.loginAtMs || 0;
     let sawRemoteSession = false;
-    const unsub = subscribeUserSession(uid, (remote) => {
+    const unsub = subscribeUserSession(uid, (remote, meta) => {
       if (isSigningOut() || !auth.currentUser) return;
+      // Ignore stale local-cache snapshots so freshly signed-in users are never bounced back to Login UI
+      if (meta?.fromCache) return;
       if (remote && remote.sessionId === mySid) {
         sawRemoteSession = true;
         return;
       }
       if (remote && remote.sessionId && remote.sessionId !== mySid) {
+        // Only kick out on confirmed newer remote takeover (or after our session was confirmed live on server)
+        const remoteIsNewer = (remote.loginAtMs || 0) > myClaimAtMs + 1000;
+        if (!sawRemoteSession && !remoteIsNewer) return;
         setLogoutNotice(
           'session_revoked',
           lang === 'my'
@@ -877,7 +888,7 @@ function NexoraWorkspace() {
       }
     });
     return unsub;
-  }, [sessionCheckState, uid, activeSession?.sessionId, lang]);
+  }, [sessionCheckState, uid, activeSession?.sessionId, activeSession?.loginAtMs, lang]);
 
   // Real-time tenant license guard: immediately lock or sign out deleted/revoked stores
   useEffect(() => {
@@ -1088,35 +1099,42 @@ function NexoraWorkspace() {
             !isPlatformAdmin && userEmail ? await fetchOwnTenantEmailLock(userEmail) : null;
           if (!active) return;
 
+          const licLookup = isPlatformAdmin
+            ? { license: null, failed: false }
+            : await findPreApprovedLicenseByEmailDetailed(
+                userEmail,
+                ownEmailLock?.storeId || activeStoreId,
+              );
+          if (!active) return;
+
+          const cacheAllowedForBootstrap =
+            Boolean(cachedWsForBootstrap) &&
+            isCacheAuthorizedForUser(cachedWsForBootstrap, userEmail).allowed;
+
           const lic = isPlatformAdmin
             ? null
-            : (await findPreApprovedLicenseByEmail(userEmail)) ??
+            : licLookup.license ??
               (await syncManager
                 .runWithTemporaryNetwork(() => fetchTenantLicenseFromServer(activeStoreId))
                 .catch(() => null)) ??
-              (ownEmailLock
+              (ownEmailLock || licLookup.failed
                 ? null
                 : await ensureTenantTrialLicense({
                     storeId: activeStoreId,
                     storeName: user?.displayName ? `${user.displayName} Store` : 'Akt_A_SS Store',
                     ownerEmail: userEmail,
                   })) ??
-              (!isBrowserOnline &&
-              cachedWsForBootstrap &&
-              isCacheAuthorizedForUser(cachedWsForBootstrap, userEmail).allowed
-                ? cachedWsForBootstrap.license
+              ((!isBrowserOnline || licLookup.failed) && cacheAllowedForBootstrap
+                ? cachedWsForBootstrap!.license
                 : null);
           if (!active) return;
 
+          // Only treat the account as deleted when the lock OR license explicitly has status === 'deleted'.
+          // Never auto-logout when lic is null because of a transient timeout/network/query failure.
           const deletedByLock =
-            !isPlatformAdmin &&
-            Boolean(ownEmailLock) &&
-            (ownEmailLock!.status === 'deleted' || !lic || lic.status === 'deleted');
+            !isPlatformAdmin && ownEmailLock?.status === 'deleted';
           const deletedByLicense =
-            !isPlatformAdmin &&
-            Boolean(lic) &&
-            !verifyTenantAccess(lic, { userEmail, allowTrial: true }).allowed &&
-            verifyTenantAccess(lic, { userEmail, allowTrial: true }).reasonCode === 'deleted';
+            !isPlatformAdmin && Boolean(lic) && lic!.status === 'deleted';
 
           if (deletedByLock || deletedByLicense) {
             clearWorkspaceCache();
@@ -1138,8 +1156,16 @@ function NexoraWorkspace() {
             return;
           }
 
-          // FAIL CLOSED: Non-admin owners with NO active server license cannot enter Local-Only Mode POS/Reports
+          // FAIL CLOSED without auto-logout bounce: keep user signed in and show Recheck Access UI
           if (!isPlatformAdmin && !lic) {
+            if (licLookup.failed || ownEmailLock) {
+              setAccessDeniedMsg(
+                lang === 'my'
+                  ? 'လက်ရှိ အင်တာနက်/ဆာဗာ ချိတ်ဆက်မှုကြောင့် ဆိုင်လိုင်စင်ကို မစစ်ဆေးနိုင်သေးပါ။ ကျေးဇူးပြု၍ Recheck Access ကို ပြန်နှိပ်ပါ။'
+                  : 'Could not verify your store license with the server right now (network or timeout). Please tap Recheck Access to retry.',
+              );
+              return;
+            }
             clearWorkspaceCache();
             offlineStockCache.clearStore(activeStoreId);
             clearLocalTrialSample(activeStoreId);
@@ -1213,7 +1239,7 @@ function NexoraWorkspace() {
           userEmail,
           allowTrial: true,
         });
-        if (!inviteAccess.allowed && (inviteAccess.reasonCode === 'deleted' || inviteAccess.reasonCode === 'missing')) {
+        if (!inviteAccess.allowed && inviteAccess.reasonCode === 'deleted') {
           clearWorkspaceCache();
           setLogoutNotice(
             'session_revoked',
@@ -1223,6 +1249,14 @@ function NexoraWorkspace() {
           );
           registerBeforeSignOutHook(null);
           void logOut();
+          return;
+        }
+        if (!inviteAccess.allowed && inviteAccess.reasonCode === 'missing') {
+          setAccessDeniedMsg(
+            lang === 'my'
+              ? 'ဤဆိုင်လိုင်စင်ကို မတွေ့ရှိပါ သို့မဟုတ် ဆာဗာနှင့် ချိတ်ဆက်မရသေးပါ။ Recheck Access ကို ပြန်နှိပ်ပါ။'
+              : inviteAccess.message || 'Could not verify this store license right now. Please tap Recheck Access.',
+          );
           return;
         }
         if (!snap.exists()) {
@@ -1575,7 +1609,7 @@ function NexoraWorkspace() {
           allowTrial: true,
         });
         if (!access.allowed) {
-          if (access.reasonCode === 'deleted' || access.reasonCode === 'missing') {
+          if (access.reasonCode === 'deleted') {
             clearWorkspaceCache();
             offlineStockCache.clearStore(activeStoreId);
             syncManager.setSyncAuthorized(false, access.message || 'This store account has been deleted.');
@@ -1615,7 +1649,7 @@ function NexoraWorkspace() {
           userEmail,
           allowTrial: true,
         });
-        if (!access.allowed && (access.reasonCode === 'deleted' || access.reasonCode === 'missing')) {
+        if (!access.allowed && access.reasonCode === 'deleted') {
           clearWorkspaceCache();
           offlineStockCache.clearStore(activeStoreId);
           syncManager.setSyncAuthorized(false, access.message || 'This store account has been deleted.');
@@ -2079,7 +2113,7 @@ function NexoraWorkspace() {
   }
 
   if (!user) {
-    return <AuthGate />;
+    return <AuthGate redirectError={redirectError} />;
   }
 
   if (!ownerSecurityReady) {

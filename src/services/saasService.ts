@@ -613,7 +613,7 @@ export async function setTenantStatus(
 }
 
 export async function fetchTenantLicenseFromServer(storeId: string): Promise<TenantLicense | null> {
-  const snap = await getDocFromServer(licenseRef(storeId));
+  const snap = await withTimeout(getDocFromServer(licenseRef(storeId)), 8000);
   if (!snap.exists()) return null;
   return { id: snap.id, ...(snap.data() as Omit<TenantLicense, 'id'>) };
 }
@@ -1054,11 +1054,47 @@ export async function purgeTenantStoreData(
   };
 }
 
-export async function findPreApprovedLicenseByEmail(
+export interface LicenseLookupResult {
+  license: TenantLicense | null;
+  /** True when the lookup failed due to network, timeout, or permission error (NOT confirmed absent). */
+  failed: boolean;
+  error?: unknown;
+}
+
+export async function findPreApprovedLicenseByEmailDetailed(
   ownerEmail: string,
-): Promise<TenantLicense | null> {
+  hintStoreId?: string | null,
+): Promise<LicenseLookupResult> {
   const email = normalizeTenantEmail(ownerEmail);
-  if (!email) return null;
+  if (!email) return { license: null, failed: false };
+  let lastError: unknown = undefined;
+  let hadFailure = false;
+
+  // 1. Direct document GET by known storeId (fast, resilient, avoids list-query latency/issues)
+  const cleanHint = (hintStoreId || '').trim();
+  if (cleanHint && VALID_DOC_ID_RE.test(cleanHint)) {
+    try {
+      const directSnap =
+        typeof navigator !== 'undefined' && navigator.onLine
+          ? await withTimeout(
+              syncManager.runWithTemporaryNetwork(() => getDocFromServer(licenseRef(cleanHint))),
+              8000,
+            ).catch(() => withTimeout(getDoc(licenseRef(cleanHint)), 4000))
+          : await withTimeout(getDoc(licenseRef(cleanHint)), 4000);
+      if (directSnap.exists()) {
+        return {
+          license: { id: directSnap.id, ...(directSnap.data() as Omit<TenantLicense, 'id'>) },
+          failed: false,
+        };
+      }
+    } catch (err) {
+      hadFailure = true;
+      lastError = err;
+      console.warn('Direct tenant license lookup failed, falling back to email query:', err);
+    }
+  }
+
+  // 2. Email list query fallback (supports pre-approved licenses with generated storeIds)
   try {
     const q = query(
       collection(db, 'tenantLicenses'),
@@ -1069,19 +1105,30 @@ export async function findPreApprovedLicenseByEmail(
       typeof navigator !== 'undefined' && navigator.onLine
         ? await withTimeout(
             syncManager.runWithTemporaryNetwork(() => getDocsFromServer(q)),
-            6000,
-          ).catch(() => withTimeout(getDocs(q), 3000))
-        : await withTimeout(getDocs(q), 3000);
-    if (snap.empty) return null;
+            10000,
+          ).catch(() => withTimeout(getDocs(q), 4000))
+        : await withTimeout(getDocs(q), 4000);
+    if (snap.empty) return { license: null, failed: hadFailure, error: lastError };
     const candidates = snap.docs.map((d) => ({
       id: d.id,
       ...(d.data() as Omit<TenantLicense, 'id'>),
     }));
-    return selectAuthoritativeLicenseForEmail(candidates);
+    return {
+      license: selectAuthoritativeLicenseForEmail(candidates),
+      failed: false,
+    };
   } catch (error) {
     console.warn('Could not check pre-approved license:', error);
-    return null;
+    return { license: null, failed: true, error };
   }
+}
+
+export async function findPreApprovedLicenseByEmail(
+  ownerEmail: string,
+  hintStoreId?: string | null,
+): Promise<TenantLicense | null> {
+  const res = await findPreApprovedLicenseByEmailDetailed(ownerEmail, hintStoreId);
+  return res.license;
 }
 
 export interface SubmitSignupRequestInput {
