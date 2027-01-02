@@ -1181,7 +1181,7 @@ service cloud.firestore {
         && (!('checkerRole' in data) || data.checkerRole in ['owner', 'admin', 'manager', 'cashier', 'warehouse', 'viewer'])
         && optStr(data, 'checkerNote', 400)
         && data.idempotencyKey is string && data.idempotencyKey.size() >= 8 && data.idempotencyKey.size() <= 128
-        && data.idempotencyKey.matches('^[a-zA-Z0-9_:\\-]+$')
+        && data.idempotencyKey.matches('^[a-zA-Z0-9_:-]+$')
         && data.createdAtMs is number && data.createdAtMs > 0
         && optNum(data, 'decidedAtMs')
         && optNum(data, 'executedAtMs')
@@ -2404,12 +2404,11 @@ service cloud.firestore {
           && exists(licensePath(storeId))
           && (
             (
-              isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'warehouse', 'cashier', 'waiter', 'kitchen'])
-              && incoming().status == 'PENDING'
+              incoming().status == 'PENDING'
+              && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'warehouse', 'cashier', 'waiter', 'kitchen'])
             )
             || (
-              isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager'])
-              && incoming().status == 'APPROVED'
+              incoming().status == 'APPROVED'
               && incoming().approvalMode == 'pin'
               && ('checkerUserId' in incoming())
               && incoming().checkerUserId is string
@@ -2417,6 +2416,7 @@ service cloud.firestore {
               && incoming().checkerUserId != incoming().makerUserId
               && ('checkerRole' in incoming())
               && incoming().checkerRole in ['owner', 'admin', 'manager']
+              && isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager'])
             )
           );
         allow update: if isValidId(requestId)

@@ -390,121 +390,49 @@ export async function recordInlinePinApproval(params: {
     await commitOfflineSafe(batch.commit(), `PIN approval: ${params.actionType}`);
     return reqRef.id;
   } catch (error) {
-    // Attach safe non-sensitive rule context so permission errors pinpoint the exact failing check.
-    let diag = '';
-    try {
-      const errCode =
-        typeof (error as { code?: unknown })?.code === 'string'
-          ? (error as { code: string }).code
-          : 'unknown';
-      const user = auth.currentUser;
-      const authEmail = (user?.email || '').trim().toLowerCase();
-      let tokVerified = 'err';
-      let tokEmailMatch = 'err';
-      let tokEmailLen = -1;
-      if (user) {
+    const errCode =
+      typeof (error as { code?: unknown })?.code === 'string'
+        ? (error as { code: string }).code
+        : 'unknown';
+
+    // Isolate which document in the 2-doc batch was denied by Firestore rules.
+    let failedTarget: 'approvalRequests' | 'auditLogs' | 'batch' = 'batch';
+    let isolatedError: unknown = error;
+    if (errCode === 'permission-denied') {
+      try {
+        await commitOfflineSafe(setDoc(reqRef, docData), `PIN approval request: ${params.actionType}`);
         try {
-          const tr = await user.getIdTokenResult(false);
-          const tokEmail = typeof tr.claims.email === 'string' ? tr.claims.email : '';
-          tokVerified = String(tr.claims.email_verified);
-          tokEmailLen = tokEmail.length;
-          tokEmailMatch = String(
-            Boolean(tokEmail && tokEmail === tokEmail.trim() && tokEmail.toLowerCase() === authEmail),
-          );
-        } catch {
-          tokVerified = 'catch';
+          await commitOfflineSafe(setDoc(auditRef, auditData), `PIN approval audit: ${params.actionType}`);
+          return reqRef.id;
+        } catch (audErr) {
+          failedTarget = 'auditLogs';
+          isolatedError = audErr;
         }
+      } catch (reqErr) {
+        failedTarget = 'approvalRequests';
+        isolatedError = reqErr;
       }
-
-      const [licSnap] = await Promise.all([
-        getDoc(doc(db, 'tenantLicenses', safeStoreId)).catch(() => null),
-      ]);
-      const licData = licSnap?.exists() ? (licSnap.data() as Record<string, unknown>) : null;
-      const licOwnerRaw = typeof licData?.ownerEmail === 'string' ? licData.ownerEmail : '';
-      const licOwnerRawMatch = Boolean(licOwnerRaw && licOwnerRaw.toLowerCase() === authEmail);
-      const licOwnerHasWS = licOwnerRaw !== licOwnerRaw.trim();
-      const licExpType = typeof licData?.expiresAtMs;
-      const licExpHrs =
-        typeof licData?.expiresAtMs === 'number'
-          ? Math.round((licData.expiresAtMs - Date.now()) / 3600000)
-          : -9999;
-
-      const reqFails: string[] = [];
-      const keyRe = /^[a-zA-Z0-9_:-]+$/;
-      const chkStr = (arr: string[], label: string, val: unknown, min: number, max: number) => {
-        if (typeof val !== 'string' || val.length < min || val.length > max) {
-          arr.push(`${label}(${typeof val}:${typeof val === 'string' ? val.length : 'x'})`);
-        }
-      };
-      const chkOptStr = (arr: string[], obj: Record<string, unknown>, key: string, max: number) => {
-        if (key in obj && (typeof obj[key] !== 'string' || (obj[key] as string).length > max)) {
-          arr.push(`opt:${key}`);
-        }
-      };
-      if (!safeIdRe.test(reqRef.id)) reqFails.push('reqId');
-      if (!safeIdRe.test(safeStoreId)) reqFails.push('storeId');
-      if (!safeIdRe.test(String(docData.branchId))) reqFails.push('branchId');
-      if (!safeIdRe.test(String(docData.entityId))) reqFails.push('entityId');
-      chkStr(reqFails, 'summary', docData.summary, 1, 300);
-      chkStr(reqFails, 'payloadJson', docData.payloadJson, 2, 60000);
-      chkStr(reqFails, 'reason', docData.reason, 5, 400);
-      chkStr(reqFails, 'makerUserId', docData.makerUserId, 1, 160);
-      chkStr(reqFails, 'makerName', docData.makerName, 1, 120);
-      chkOptStr(reqFails, docData, 'entityRef', 80);
-      chkOptStr(reqFails, docData, 'makerEmail', 120);
-      chkOptStr(reqFails, docData, 'checkerUserId', 160);
-      chkOptStr(reqFails, docData, 'checkerEmail', 120);
-      chkOptStr(reqFails, docData, 'checkerName', 120);
-      chkOptStr(reqFails, docData, 'checkerNote', 400);
-      if (typeof docData.idempotencyKey !== 'string' || !keyRe.test(docData.idempotencyKey)) {
-        reqFails.push(`idKeyRe:${String(docData.idempotencyKey).slice(0, 24)}`);
-      }
-      if (docData.checkerUserId === docData.makerUserId) reqFails.push('sameActor');
-      if (!['owner', 'admin', 'manager'].includes(String(docData.checkerRole))) reqFails.push('checkerRole');
-      if (!['owner', 'admin', 'manager', 'cashier', 'waiter', 'kitchen', 'warehouse', 'viewer'].includes(String(docData.makerRole))) {
-        reqFails.push('makerRole');
-      }
-      if (!['VOID', 'DISCOUNT', 'STOCK_ADJUSTMENT', 'PRICE_OVERRIDE', 'SUPPLIER_PAYMENT', 'BATCH_IMPORT', 'PURCHASE_RECEIVE', 'STOCK_TRANSFER'].includes(String(docData.actionType))) {
-        reqFails.push('actionType');
-      }
-      if (!['sale', 'cart', 'inventory', 'product', 'supplier_payment', 'batch_import', 'purchase', 'stock_transfer'].includes(String(docData.entityType))) {
-        reqFails.push('entityType');
-      }
-      if (typeof docData.createdAtMs !== 'number' || docData.createdAtMs <= 0) reqFails.push('createdAtMs');
-      if (typeof docData.expiresAtMs !== 'number' || docData.expiresAtMs <= 0) reqFails.push('expiresAtMs');
-
-      const audFails: string[] = [];
-      if (!safeIdRe.test(auditRef.id)) audFails.push('auditId');
-      if (auditData.ownerId !== safeStoreId) audFails.push('ownerId');
-      chkStr(audFails, 'action', auditData.action, 1, 64);
-      chkStr(audFails, 'entity', auditData.entity, 1, 64);
-      chkStr(audFails, 'summary', auditData.summary, 1, 300);
-      chkOptStr(audFails, auditData, 'entityRef', 80);
-      chkOptStr(audFails, auditData, 'actorEmail', 120);
-
-      diag = [
-        `code=${errCode}`,
-        `tokVerified=${tokVerified}`,
-        `tokEmailMatch=${tokEmailMatch}`,
-        `tokEmailLen=${tokEmailLen}`,
-        `licOwnerRawMatch=${licOwnerRawMatch}`,
-        `licOwnerHasWS=${licOwnerHasWS}`,
-        `licSync=${String(licData?.syncEnabled)}(${typeof licData?.syncEnabled})`,
-        `licStatus=${String(licData?.status)}`,
-        `licExpHrs=${licExpHrs}(${licExpType})`,
-        `reqFails=[${reqFails.join(',')}]`,
-        `audFails=[${audFails.join(',')}]`,
-        `reqId=${reqRef.id}`,
-        `audId=${auditRef.id}`,
-      ].join(' ');
-    } catch {
-      diag = `makerRole=${String(docData.makerRole)} checkerRole=${String(docData.checkerRole)} branchId=${String(docData.branchId)}`;
     }
-    const baseMsg = error instanceof Error ? error.message : String(error);
+
+    const baseMsg = isolatedError instanceof Error ? isolatedError.message : String(isolatedError);
+    const isoCode =
+      typeof (isolatedError as { code?: unknown })?.code === 'string'
+        ? (isolatedError as { code: string }).code
+        : errCode;
+    const failedPath =
+      failedTarget === 'auditLogs'
+        ? `stores/${safeStoreId}/auditLogs/${auditRef.id}`
+        : `stores/${safeStoreId}/approvalRequests/${reqRef.id}`;
+    let extra = '';
+    if (failedTarget === 'approvalRequests' && docData.idempotencyKey) {
+      extra = ` makerRole=${String(docData.makerRole)} checkerRole=${String(docData.checkerRole)} key=${String(docData.idempotencyKey).slice(0, 12)}..`;
+    } else if (failedTarget === 'auditLogs') {
+      extra = ` audSummaryLen=${String(auditData.summary).length} audAction=${String(auditData.action)}`;
+    }
     handleFirestoreError(
-      new Error(`${baseMsg} [${diag}]`),
+      new Error(`${baseMsg} [stage=${failedTarget} code=${isoCode}${extra} reqId=${reqRef.id} audId=${auditRef.id}]`),
       OperationType.CREATE,
-      `stores/${safeStoreId}/approvalRequests/${reqRef.id}`,
+      failedPath,
     );
   }
 }
