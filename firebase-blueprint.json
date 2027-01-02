@@ -616,7 +616,7 @@
         "makerUserId": { "type": "string", "minLength": 1, "maxLength": 160 },
         "makerEmail": { "type": "string", "maxLength": 120 },
         "makerName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "makerRole": { "type": "string", "enum": ["owner", "admin", "manager", "cashier", "warehouse", "viewer"] },
+        "makerRole": { "type": "string", "enum": ["owner", "admin", "manager", "cashier", "waiter", "kitchen", "warehouse", "viewer"] },
         "checkerUserId": { "type": "string", "maxLength": 160 },
         "checkerEmail": { "type": "string", "maxLength": 120 },
         "checkerName": { "type": "string", "maxLength": 120 },

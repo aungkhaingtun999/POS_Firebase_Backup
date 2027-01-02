@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   getDocsFromServer,
   query,
@@ -330,27 +331,34 @@ export async function recordInlinePinApproval(params: {
     throw new Error('Please enter a reason (at least 5 characters).');
   }
 
+  const safeStoreId = assertTenantScope(params.store.id);
+  const safeIdRe = /^[a-zA-Z0-9_-]{1,128}$/;
+  const rawBranchId = (params.branchId || '').trim();
+  const safeBranchId = safeIdRe.test(rawBranchId) ? rawBranchId : toSafeDocId(rawBranchId || 'wh_main', 'wh_main');
+  const rawEntityId = (params.entityId || '').trim();
+  const safeEntityId = safeIdRe.test(rawEntityId) ? rawEntityId : toSafeDocId(rawEntityId || 'item', 'item');
+
   const nowMs = Date.now();
-  const idempotencyKey = generateApprovalIdempotencyKey(params.actionType, params.entityId);
-  const reqRef = doc(subCol(params.store.id, 'approvalRequests'));
+  const idempotencyKey = generateApprovalIdempotencyKey(params.actionType, safeEntityId);
+  const reqRef = doc(subCol(safeStoreId, 'approvalRequests'));
 
   const docData: Record<string, unknown> = {
-    ownerId: params.store.id,
-    tenantId: params.store.id,
-    branchId: params.branchId || 'wh_main',
+    ownerId: safeStoreId,
+    tenantId: safeStoreId,
+    branchId: safeBranchId,
     actionType: params.actionType,
     entityType: params.entityType,
-    entityId: params.entityId,
-    summary: params.summary.trim().slice(0, 300),
+    entityId: safeEntityId,
+    summary: (params.summary.trim() || `${params.actionType} override`).slice(0, 300),
     payloadJson: params.payloadJson,
     reason: cleanReason,
     status: 'APPROVED',
     approvalMode: 'pin',
-    makerUserId: params.maker.userId,
-    makerName: params.maker.name.slice(0, 120),
+    makerUserId: params.maker.userId.slice(0, 160),
+    makerName: (params.maker.name.trim() || 'Staff').slice(0, 120),
     makerRole: params.maker.role,
-    checkerUserId: params.checker.userId,
-    checkerName: params.checker.name.slice(0, 120),
+    checkerUserId: params.checker.userId.slice(0, 160),
+    checkerName: (params.checker.name.trim() || 'Manager').slice(0, 120),
     checkerRole: params.checker.role,
     idempotencyKey,
     createdAtMs: nowMs,
@@ -365,28 +373,138 @@ export async function recordInlinePinApproval(params: {
   if (params.checkerNote?.trim()) docData.checkerNote = params.checkerNote.trim().slice(0, 400);
   if (params.markExecuted !== false) docData.executedAtMs = nowMs;
 
+  const auditRef = doc(subCol(safeStoreId, 'auditLogs'));
+  const auditData = makeAudit(
+    safeStoreId,
+    'APPROVAL_PIN_OVERRIDE',
+    'approval',
+    `[CRITICAL] [${params.actionType}] Inline PIN approved by ${params.checker.name} (${params.checker.role}) for ${params.maker.name}: ${params.summary.slice(0, 100)} · Reason: ${cleanReason.slice(0, 70)}`,
+    params.entityRef || reqRef.id.slice(0, 12),
+    params.checker.email,
+  );
   const batch = writeBatch(db);
   batch.set(reqRef, docData);
-  batch.set(
-    doc(subCol(params.store.id, 'auditLogs')),
-    makeAudit(
-      params.store.id,
-      'APPROVAL_PIN_OVERRIDE',
-      'approval',
-      `[CRITICAL] [${params.actionType}] Inline PIN approved by ${params.checker.name} (${params.checker.role}) for ${params.maker.name}: ${params.summary.slice(0, 100)} · Reason: ${cleanReason.slice(0, 70)}`,
-      params.entityRef || reqRef.id.slice(0, 12),
-      params.checker.email,
-    ),
-  );
+  batch.set(auditRef, auditData);
 
   try {
     await commitOfflineSafe(batch.commit(), `PIN approval: ${params.actionType}`);
     return reqRef.id;
   } catch (error) {
+    // Attach safe non-sensitive rule context so permission errors pinpoint the exact failing check.
+    let diag = '';
+    try {
+      const errCode =
+        typeof (error as { code?: unknown })?.code === 'string'
+          ? (error as { code: string }).code
+          : 'unknown';
+      const user = auth.currentUser;
+      const authEmail = (user?.email || '').trim().toLowerCase();
+      let tokVerified = 'err';
+      let tokEmailMatch = 'err';
+      let tokEmailLen = -1;
+      if (user) {
+        try {
+          const tr = await user.getIdTokenResult(false);
+          const tokEmail = typeof tr.claims.email === 'string' ? tr.claims.email : '';
+          tokVerified = String(tr.claims.email_verified);
+          tokEmailLen = tokEmail.length;
+          tokEmailMatch = String(
+            Boolean(tokEmail && tokEmail === tokEmail.trim() && tokEmail.toLowerCase() === authEmail),
+          );
+        } catch {
+          tokVerified = 'catch';
+        }
+      }
+
+      const [licSnap] = await Promise.all([
+        getDoc(doc(db, 'tenantLicenses', safeStoreId)).catch(() => null),
+      ]);
+      const licData = licSnap?.exists() ? (licSnap.data() as Record<string, unknown>) : null;
+      const licOwnerRaw = typeof licData?.ownerEmail === 'string' ? licData.ownerEmail : '';
+      const licOwnerRawMatch = Boolean(licOwnerRaw && licOwnerRaw.toLowerCase() === authEmail);
+      const licOwnerHasWS = licOwnerRaw !== licOwnerRaw.trim();
+      const licExpType = typeof licData?.expiresAtMs;
+      const licExpHrs =
+        typeof licData?.expiresAtMs === 'number'
+          ? Math.round((licData.expiresAtMs - Date.now()) / 3600000)
+          : -9999;
+
+      const reqFails: string[] = [];
+      const keyRe = /^[a-zA-Z0-9_:-]+$/;
+      const chkStr = (arr: string[], label: string, val: unknown, min: number, max: number) => {
+        if (typeof val !== 'string' || val.length < min || val.length > max) {
+          arr.push(`${label}(${typeof val}:${typeof val === 'string' ? val.length : 'x'})`);
+        }
+      };
+      const chkOptStr = (arr: string[], obj: Record<string, unknown>, key: string, max: number) => {
+        if (key in obj && (typeof obj[key] !== 'string' || (obj[key] as string).length > max)) {
+          arr.push(`opt:${key}`);
+        }
+      };
+      if (!safeIdRe.test(reqRef.id)) reqFails.push('reqId');
+      if (!safeIdRe.test(safeStoreId)) reqFails.push('storeId');
+      if (!safeIdRe.test(String(docData.branchId))) reqFails.push('branchId');
+      if (!safeIdRe.test(String(docData.entityId))) reqFails.push('entityId');
+      chkStr(reqFails, 'summary', docData.summary, 1, 300);
+      chkStr(reqFails, 'payloadJson', docData.payloadJson, 2, 60000);
+      chkStr(reqFails, 'reason', docData.reason, 5, 400);
+      chkStr(reqFails, 'makerUserId', docData.makerUserId, 1, 160);
+      chkStr(reqFails, 'makerName', docData.makerName, 1, 120);
+      chkOptStr(reqFails, docData, 'entityRef', 80);
+      chkOptStr(reqFails, docData, 'makerEmail', 120);
+      chkOptStr(reqFails, docData, 'checkerUserId', 160);
+      chkOptStr(reqFails, docData, 'checkerEmail', 120);
+      chkOptStr(reqFails, docData, 'checkerName', 120);
+      chkOptStr(reqFails, docData, 'checkerNote', 400);
+      if (typeof docData.idempotencyKey !== 'string' || !keyRe.test(docData.idempotencyKey)) {
+        reqFails.push(`idKeyRe:${String(docData.idempotencyKey).slice(0, 24)}`);
+      }
+      if (docData.checkerUserId === docData.makerUserId) reqFails.push('sameActor');
+      if (!['owner', 'admin', 'manager'].includes(String(docData.checkerRole))) reqFails.push('checkerRole');
+      if (!['owner', 'admin', 'manager', 'cashier', 'waiter', 'kitchen', 'warehouse', 'viewer'].includes(String(docData.makerRole))) {
+        reqFails.push('makerRole');
+      }
+      if (!['VOID', 'DISCOUNT', 'STOCK_ADJUSTMENT', 'PRICE_OVERRIDE', 'SUPPLIER_PAYMENT', 'BATCH_IMPORT', 'PURCHASE_RECEIVE', 'STOCK_TRANSFER'].includes(String(docData.actionType))) {
+        reqFails.push('actionType');
+      }
+      if (!['sale', 'cart', 'inventory', 'product', 'supplier_payment', 'batch_import', 'purchase', 'stock_transfer'].includes(String(docData.entityType))) {
+        reqFails.push('entityType');
+      }
+      if (typeof docData.createdAtMs !== 'number' || docData.createdAtMs <= 0) reqFails.push('createdAtMs');
+      if (typeof docData.expiresAtMs !== 'number' || docData.expiresAtMs <= 0) reqFails.push('expiresAtMs');
+
+      const audFails: string[] = [];
+      if (!safeIdRe.test(auditRef.id)) audFails.push('auditId');
+      if (auditData.ownerId !== safeStoreId) audFails.push('ownerId');
+      chkStr(audFails, 'action', auditData.action, 1, 64);
+      chkStr(audFails, 'entity', auditData.entity, 1, 64);
+      chkStr(audFails, 'summary', auditData.summary, 1, 300);
+      chkOptStr(audFails, auditData, 'entityRef', 80);
+      chkOptStr(audFails, auditData, 'actorEmail', 120);
+
+      diag = [
+        `code=${errCode}`,
+        `tokVerified=${tokVerified}`,
+        `tokEmailMatch=${tokEmailMatch}`,
+        `tokEmailLen=${tokEmailLen}`,
+        `licOwnerRawMatch=${licOwnerRawMatch}`,
+        `licOwnerHasWS=${licOwnerHasWS}`,
+        `licSync=${String(licData?.syncEnabled)}(${typeof licData?.syncEnabled})`,
+        `licStatus=${String(licData?.status)}`,
+        `licExpHrs=${licExpHrs}(${licExpType})`,
+        `reqFails=[${reqFails.join(',')}]`,
+        `audFails=[${audFails.join(',')}]`,
+        `reqId=${reqRef.id}`,
+        `audId=${auditRef.id}`,
+      ].join(' ');
+    } catch {
+      diag = `makerRole=${String(docData.makerRole)} checkerRole=${String(docData.checkerRole)} branchId=${String(docData.branchId)}`;
+    }
+    const baseMsg = error instanceof Error ? error.message : String(error);
     handleFirestoreError(
-      error,
+      new Error(`${baseMsg} [${diag}]`),
       OperationType.CREATE,
-      `stores/${params.store.id}/approvalRequests/${reqRef.id}`,
+      `stores/${safeStoreId}/approvalRequests/${reqRef.id}`,
     );
   }
 }

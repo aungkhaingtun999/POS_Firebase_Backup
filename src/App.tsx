@@ -3121,6 +3121,9 @@ function NexoraWorkspace() {
               lang={lang}
               actorName={activeOperator?.displayName ?? user?.displayName ?? undefined}
               actorEmail={userEmail}
+              members={members}
+              maker={currentMakerActor}
+              ownerEmail={storeLicenseOwnerEmail || userEmail}
               canManageTables={isManagerUpRole(effectiveRole) && !isOwnerReadOnly}
               canSettle={Boolean(effectivePermissions.pos) && !isOwnerReadOnly}
               courseFiringEnabled={storeFeatures.courseFiring}

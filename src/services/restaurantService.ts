@@ -29,8 +29,16 @@ import {
   computeRestaurantOrderTotals,
   deriveOrderStatusFromItems,
 } from '../lib/restaurant';
+import {
+  getOrderUnpaidAmount,
+  isOrderOpenAndUnpaid,
+  TableTransitionError,
+  validateTableTransition,
+  type TableTransitionSource,
+} from '../lib/tableStateMachine';
 import type {
   CourseType,
+  CurrencyCode,
   Ingredient,
   KitchenOrder,
   KitchenOrderItem,
@@ -110,26 +118,150 @@ export async function saveRestaurantTable(storeId: string, input: SaveTableInput
   }
 }
 
+/**
+ * Authoritatively fetches any open/unpaid bill linked to a table (either via `activeOrderId`
+ * or via a bounded `tableId` query) to prevent orphan open bills and stale UI bypasses.
+ */
+async function findAuthoritativeOpenOrderForTable(
+  storeId: string,
+  tableId: string,
+  activeOrderId?: string,
+): Promise<KitchenOrder | null> {
+  if (activeOrderId) {
+    const linkedSnap = await getDoc(doc(subCol(storeId, 'kitchenOrders'), activeOrderId));
+    if (linkedSnap.exists()) {
+      const linked = { id: linkedSnap.id, ...(linkedSnap.data() as Omit<KitchenOrder, 'id'>) };
+      if (isOrderOpenAndUnpaid(linked)) {
+        return linked;
+      }
+    }
+  }
+  const q = query(subCol(storeId, 'kitchenOrders'), where('tableId', '==', tableId), limit(10));
+  const snap = await getDocs(q);
+  for (const d of snap.docs) {
+    const ord = { id: d.id, ...(d.data() as Omit<KitchenOrder, 'id'>) };
+    if (isOrderOpenAndUnpaid(ord)) {
+      return ord;
+    }
+  }
+  return null;
+}
+
+export interface UpdateTableStatusExtras {
+  clearOrder?: boolean;
+  source?: TableTransitionSource;
+  currency?: CurrencyCode;
+}
+
 export async function updateTableStatus(
   storeId: string,
   tableId: string,
   status: TableStatus,
-  extras?: { clearOrder?: boolean },
+  extras?: UpdateTableStatusExtras,
 ): Promise<void> {
   const cleanStoreId = assertTenantScope(storeId);
   const ref = doc(subCol(cleanStoreId, 'tables'), tableId);
+  const source: TableTransitionSource = extras?.source ?? 'manual';
+  const currency: CurrencyCode = extras?.currency ?? 'MMK';
+
+  // Authoritative server/Firestore check — never trust stale client UI state alone.
+  const tableSnap = await getDoc(ref);
+  if (!tableSnap.exists()) {
+    throw new Error('Selected table no longer exists.');
+  }
+  const freshTable = { id: tableSnap.id, ...(tableSnap.data() as Omit<RestaurantTable, 'id'>) };
+  const openOrder = await findAuthoritativeOpenOrderForTable(
+    cleanStoreId,
+    tableId,
+    freshTable.activeOrderId,
+  );
+
+  const check = validateTableTransition({
+    from: freshTable.status,
+    to: status,
+    activeOrder: openOrder,
+    source,
+    currency,
+  });
+  if (!check.ok) {
+    throw new TableTransitionError(check.reason, check.code, check.unpaidAmount);
+  }
+
   const patch: Record<string, unknown> = {
     status,
     updatedAt: serverTimestamp(),
   };
-  if (extras?.clearOrder) {
+  if (check.clearOrder || extras?.clearOrder) {
+    // Defense-in-depth: never clear activeOrderId while an open unpaid bill exists.
+    if (openOrder && source === 'manual') {
+      throw new TableTransitionError(
+        `Settle the bill first (Unpaid: ${getOrderUnpaidAmount(openOrder).toLocaleString('en-US')} ${currency === 'MMK' ? 'Ks' : currency})`,
+        'UNPAID_BILL',
+        getOrderUnpaidAmount(openOrder),
+      );
+    }
     patch.activeOrderId = '';
     patch.activeGuestCount = 0;
     patch.occupiedSinceMs = 0;
     patch.mergedWithTableIds = [];
   }
+
   try {
     await commitOfflineSafe(updateDoc(ref, patch), `Set table status → ${status}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, ref.path);
+  }
+}
+
+/**
+ * Reverts a table from Cleaning back to Occupied strictly for the 5s Undo action immediately
+ * after bill settlement. The underlying order/sale stays Settled (never creates an orphan unpaid bill).
+ */
+export async function undoTableCleaningAfterSettle(
+  storeId: string,
+  tableId: string,
+  snapshot: { orderId?: string; guestCount?: number; occupiedSinceMs?: number },
+): Promise<void> {
+  const cleanStoreId = assertTenantScope(storeId);
+  const ref = doc(subCol(cleanStoreId, 'tables'), tableId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return;
+  const fresh = snap.data() as RestaurantTable;
+  if (fresh.status !== 'cleaning') return;
+  try {
+    await commitOfflineSafe(
+      updateDoc(ref, {
+        status: 'occupied',
+        activeOrderId: snapshot.orderId ?? '',
+        activeGuestCount: snapshot.guestCount ?? 0,
+        occupiedSinceMs: snapshot.occupiedSinceMs ?? Date.now(),
+        updatedAt: serverTimestamp(),
+      }),
+      'Undo table Cleaning → Occupied',
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, ref.path);
+  }
+}
+
+/**
+ * Reverts a table from Free back to Cleaning strictly for the 5s Undo action after Mark Clean.
+ */
+export async function undoMarkTableClean(storeId: string, tableId: string): Promise<void> {
+  const cleanStoreId = assertTenantScope(storeId);
+  const ref = doc(subCol(cleanStoreId, 'tables'), tableId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return;
+  const fresh = snap.data() as RestaurantTable;
+  if (fresh.status !== 'free') return;
+  try {
+    await commitOfflineSafe(
+      updateDoc(ref, {
+        status: 'cleaning',
+        updatedAt: serverTimestamp(),
+      }),
+      'Undo Mark Clean → Cleaning',
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, ref.path);
   }
@@ -138,6 +270,22 @@ export async function updateTableStatus(
 export async function deleteRestaurantTable(storeId: string, tableId: string): Promise<void> {
   const cleanStoreId = assertTenantScope(storeId);
   const ref = doc(subCol(cleanStoreId, 'tables'), tableId);
+  const tableSnap = await getDoc(ref);
+  if (tableSnap.exists()) {
+    const freshTable = { id: tableSnap.id, ...(tableSnap.data() as Omit<RestaurantTable, 'id'>) };
+    const openOrder = await findAuthoritativeOpenOrderForTable(
+      cleanStoreId,
+      tableId,
+      freshTable.activeOrderId,
+    );
+    if (openOrder) {
+      throw new TableTransitionError(
+        'Cannot delete a table with an open unpaid bill.',
+        'UNPAID_BILL',
+        getOrderUnpaidAmount(openOrder),
+      );
+    }
+  }
   try {
     await deleteDoc(ref);
   } catch (err) {
@@ -153,11 +301,33 @@ export async function transferTableOrder(
   fromTable: RestaurantTable,
   toTable: RestaurantTable,
   order: KitchenOrder,
+  currency: CurrencyCode = 'MMK',
 ): Promise<void> {
   const cleanStoreId = assertTenantScope(storeId);
+  const toRef = doc(subCol(cleanStoreId, 'tables'), toTable.id);
+  const toSnap = await getDoc(toRef);
+  if (!toSnap.exists()) {
+    throw new Error('Destination table no longer exists.');
+  }
+  const freshDest = { id: toSnap.id, ...(toSnap.data() as Omit<RestaurantTable, 'id'>) };
+  const destOpenOrder = await findAuthoritativeOpenOrderForTable(
+    cleanStoreId,
+    freshDest.id,
+    freshDest.activeOrderId,
+  );
+  const destCheck = validateTableTransition({
+    from: freshDest.status,
+    to: 'occupied',
+    activeOrder: destOpenOrder,
+    source: 'table_transfer',
+    currency,
+  });
+  if (!destCheck.ok) {
+    throw new TableTransitionError(destCheck.reason, destCheck.code, destCheck.unpaidAmount);
+  }
+
   const batch = writeBatch(db);
   const fromRef = doc(subCol(cleanStoreId, 'tables'), fromTable.id);
-  const toRef = doc(subCol(cleanStoreId, 'tables'), toTable.id);
   const orderRef = doc(subCol(cleanStoreId, 'kitchenOrders'), order.id);
 
   batch.update(fromRef, {
@@ -319,6 +489,34 @@ export async function createKitchenOrder(
 ): Promise<KitchenOrder> {
   const cleanStoreId = assertTenantScope(storeId);
   const nowMs = Date.now();
+
+  if (input.table) {
+    const tblSnap = await getDoc(doc(subCol(cleanStoreId, 'tables'), input.table.id));
+    if (!tblSnap.exists()) {
+      throw new Error('Selected table no longer exists.');
+    }
+    const freshTable = { id: tblSnap.id, ...(tblSnap.data() as Omit<RestaurantTable, 'id'>) };
+    const existingOpen = await findAuthoritativeOpenOrderForTable(
+      cleanStoreId,
+      freshTable.id,
+      freshTable.activeOrderId,
+    );
+    const transitionCheck = validateTableTransition({
+      from: freshTable.status,
+      to: 'occupied',
+      activeOrder: existingOpen,
+      source: 'order_opened',
+      currency: input.store.currency,
+    });
+    if (!transitionCheck.ok) {
+      throw new TableTransitionError(
+        transitionCheck.reason,
+        transitionCheck.code,
+        transitionCheck.unpaidAmount,
+      );
+    }
+  }
+
   const orderRef = doc(subCol(cleanStoreId, 'kitchenOrders'));
   const orderNo = generateDocCode(
     input.orderType === 'dine_in' ? 'TBL' : input.orderType === 'takeaway' ? 'TWY' : input.orderType === 'qr_order' ? 'QRO' : 'DLV',
@@ -527,6 +725,11 @@ export async function updateKitchenOrderStatus(
   stationFilter?: KitchenStation,
 ): Promise<void> {
   const cleanStoreId = assertTenantScope(storeId);
+  if (nextStatus === 'cancelled' && (order.paidStatus === 'paid' || order.paidStatus === 'partial')) {
+    throw new Error(
+      `Order ${order.orderNo} already has recorded payments (${order.paidStatus}). Use Refund / Void in Sales & Refunds instead.`,
+    );
+  }
   const nowMs = Date.now();
   const nextItems = order.items.map((item) => {
     if (item.status === 'cancelled' || !item.fired) return item;
@@ -580,6 +783,7 @@ export async function updateKitchenOrderStatus(
       activeOrderId: '',
       activeGuestCount: 0,
       occupiedSinceMs: 0,
+      mergedWithTableIds: [],
       updatedAt: serverTimestamp(),
     });
   }
@@ -588,6 +792,85 @@ export async function updateKitchenOrderStatus(
     await commitOfflineSafe(batch.commit(), `KDS ${order.orderNo} → ${nextStatus}`);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `stores/${cleanStoreId}/kitchenOrders/${order.id}`);
+  }
+}
+
+export interface VoidKitchenOrderInput {
+  order: KitchenOrder;
+  reason: string;
+  checkerName?: string;
+  checkerRole?: string;
+  nextTableStatus?: 'free' | 'cleaning';
+}
+
+/**
+ * Explicitly voids an unpaid kitchen order/bill (after Owner/Manager PIN or audit confirmation)
+ * and atomically releases the associated table so no orphan open bill remains.
+ */
+export async function voidKitchenOrder(
+  storeId: string,
+  input: VoidKitchenOrderInput,
+): Promise<TableStatus | null> {
+  const cleanStoreId = assertTenantScope(storeId);
+  const { order, reason, checkerName, checkerRole } = input;
+  if (order.paidStatus === 'paid' || order.paidStatus === 'partial') {
+    throw new Error(
+      `Order ${order.orderNo} has recorded payments (${order.paidStatus}). Process a Refund in Sales & Refunds instead.`,
+    );
+  }
+  const nowMs = Date.now();
+  const nextItems = order.items.map(
+    (item) =>
+      stripUndefined({
+        ...item,
+        status: 'cancelled' as KitchenOrderStatus,
+      }) as unknown as KitchenOrderItem,
+  );
+  const auditSuffix = `VOID: ${reason.trim()}${checkerName ? ` (by ${checkerName}${checkerRole ? `/${checkerRole}` : ''})` : ''}`;
+  const note = [order.note, auditSuffix].filter(Boolean).join(' · ').slice(0, 240);
+
+  const hasServedItems = order.items.some((i) => i.status === 'served' || i.status === 'ready');
+  const nextTableStatus: TableStatus = input.nextTableStatus ?? (hasServedItems ? 'cleaning' : 'free');
+
+  const orderRef = doc(subCol(cleanStoreId, 'kitchenOrders'), order.id);
+  const tableRef = order.tableId ? doc(subCol(cleanStoreId, 'tables'), order.tableId) : null;
+  let shouldUpdateTable = false;
+  if (tableRef) {
+    try {
+      const tableSnap = await getDoc(tableRef);
+      shouldUpdateTable = tableSnap.exists();
+    } catch {
+      // If table read fails offline, still attempt atomic table release alongside order void.
+      shouldUpdateTable = true;
+    }
+  }
+
+  const batch = writeBatch(db);
+  batch.update(orderRef, {
+    items: nextItems,
+    status: 'cancelled',
+    paidStatus: 'voided',
+    note,
+    closedAtMs: nowMs,
+    updatedAtMs: nowMs,
+    updatedAt: serverTimestamp(),
+  });
+  if (tableRef && shouldUpdateTable) {
+    batch.update(tableRef, {
+      status: nextTableStatus,
+      activeOrderId: '',
+      activeGuestCount: 0,
+      occupiedSinceMs: 0,
+      mergedWithTableIds: [],
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await commitOfflineSafe(batch.commit(), `Void order ${order.orderNo}`);
+    return shouldUpdateTable ? nextTableStatus : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, orderRef.path);
   }
 }
 
@@ -668,6 +951,12 @@ export async function settleKitchenOrder(
   const cleanStoreId = assertTenantScope(storeId);
   const nowMs = Date.now();
   const { order, store, products } = input;
+  if (order.paidStatus === 'paid') {
+    throw new Error(`Order ${order.orderNo} is already settled.`);
+  }
+  if (order.paidStatus === 'voided' || order.status === 'cancelled') {
+    throw new Error(`Order ${order.orderNo} was voided/cancelled and cannot be settled.`);
+  }
   const activeItems = order.items.filter((i) => i.status !== 'cancelled');
 
   const svcPct =

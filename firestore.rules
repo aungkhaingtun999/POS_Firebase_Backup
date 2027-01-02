@@ -111,7 +111,7 @@ service cloud.firestore {
           && exists(licensePath(storeId))
           && ('ownerEmail' in get(licensePath(storeId)).data)
           && get(licensePath(storeId)).data.ownerEmail is string
-          && get(licensePath(storeId)).data.ownerEmail.lower() == authEmailLower()
+          && get(licensePath(storeId)).data.ownerEmail.trim().lower() == authEmailLower()
         )
       );
     }
@@ -225,7 +225,7 @@ service cloud.firestore {
           hasAuthEmail()
           && ('ownerEmail' in lic)
           && lic.ownerEmail is string
-          && lic.ownerEmail.lower() == authEmailLower()
+          && lic.ownerEmail.trim().lower() == authEmailLower()
         )
       );
     }
@@ -239,7 +239,7 @@ service cloud.firestore {
           || (
             ('ownerEmail' in lic)
             && lic.ownerEmail is string
-            && lic.ownerEmail.lower() == authEmailLower()
+            && lic.ownerEmail.trim().lower() == authEmailLower()
           )
           || (
             exists(memberPath(storeId))
@@ -1174,7 +1174,7 @@ service cloud.firestore {
         && data.makerUserId is string && data.makerUserId.size() >= 1 && data.makerUserId.size() <= 160
         && optStr(data, 'makerEmail', 120)
         && data.makerName is string && data.makerName.size() >= 1 && data.makerName.size() <= 120
-        && data.makerRole in ['owner', 'admin', 'manager', 'cashier', 'warehouse', 'viewer']
+        && data.makerRole in ['owner', 'admin', 'manager', 'cashier', 'waiter', 'kitchen', 'warehouse', 'viewer']
         && optStr(data, 'checkerUserId', 160)
         && optStr(data, 'checkerEmail', 120)
         && optStr(data, 'checkerName', 120)
@@ -2404,7 +2404,7 @@ service cloud.firestore {
           && exists(licensePath(storeId))
           && (
             (
-              isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'warehouse', 'cashier'])
+              isSyncAndOwnerOrRole(storeId, get(licensePath(storeId)).data, ['admin', 'manager', 'warehouse', 'cashier', 'waiter', 'kitchen'])
               && incoming().status == 'PENDING'
             )
             || (
