@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Plus, Search, Trash2, UtensilsCrossed, X } from 'lucide-react';
+import { RiskConfirmButton } from '../components/RiskConfirmButton';
+import { useUndoToast } from '../hooks/useUndoToast';
 import { formatMoney } from '../lib/format';
 import {
   ALLERGEN_LIST,
@@ -8,7 +10,11 @@ import {
   KITCHEN_STATIONS,
 } from '../lib/restaurant';
 import { saveProduct } from '../services/erpService';
-import { updateMenuItemConfig } from '../services/restaurantService';
+import {
+  deleteMenuItem,
+  restoreMenuItem,
+  updateMenuItemConfig,
+} from '../services/restaurantService';
 import type {
   Category,
   CourseType,
@@ -41,6 +47,7 @@ export function MenuView({
   canEdit,
 }: MenuViewProps) {
   const isMy = lang === 'my';
+  const { showUndoToast } = useUndoToast();
   const [search, setSearch] = useState('');
   const [stationFilter, setStationFilter] = useState<'all' | KitchenStation>('all');
   const [editing, setEditing] = useState<Product | null>(null);
@@ -93,12 +100,37 @@ export function MenuView({
     setError('');
   };
 
+  const isFullReplaceConfig = useMemo(() => {
+    if (!editing) return false;
+    const hadGroups = (editing.modifierGroups?.length ?? 0) > 0;
+    const hadRecipe = (editing.recipe?.length ?? 0) > 0;
+    const groupsChanged =
+      JSON.stringify(modifierGroups) !== JSON.stringify(editing.modifierGroups ?? []);
+    const recipeChanged =
+      JSON.stringify(recipe) !== JSON.stringify(editing.recipe ?? []);
+    return (hadGroups && groupsChanged) || (hadRecipe && recipeChanged);
+  }, [editing, modifierGroups, recipe]);
+
   const handleSaveConfig = async () => {
     if (!editing) return;
+    const targetId = editing.id;
+    const targetName = editing.name;
+    const prevSnapshot = {
+      station: editing.station ?? 'hot',
+      course: editing.course ?? 'main',
+      allergens: [...(editing.allergens ?? [])],
+      prepTimeMinutes: editing.prepTimeMinutes ?? 10,
+      modifierGroups: (editing.modifierGroups ?? []).map((g) => ({
+        ...g,
+        options: g.options.map((o) => ({ ...o })),
+      })),
+      recipe: (editing.recipe ?? []).map((r) => ({ ...r })),
+    };
+    const wasFullReplace = isFullReplaceConfig;
     setSaving(true);
     setError('');
     try {
-      await updateMenuItemConfig(store.id, editing.id, {
+      await updateMenuItemConfig(store.id, targetId, {
         itemType: 'menu',
         station,
         course,
@@ -109,6 +141,25 @@ export function MenuView({
         ingredientsForCost: ingredients,
       });
       setEditing(null);
+      if (wasFullReplace) {
+        showUndoToast({
+          message: isMy
+            ? `${targetName} ၏ ပြင်ဆင်မှုကို အစားထိုးသိမ်းဆည်းလိုက်ပါပြီ။`
+            : `Configuration replaced on ${targetName}.`,
+          undoLabel: isMy ? 'ပြန်ယူမည်' : 'Undo',
+          onUndo: () =>
+            updateMenuItemConfig(store.id, targetId, {
+              itemType: 'menu',
+              station: prevSnapshot.station,
+              course: prevSnapshot.course,
+              allergens: prevSnapshot.allergens,
+              prepTimeMinutes: prevSnapshot.prepTimeMinutes,
+              modifierGroups: prevSnapshot.modifierGroups,
+              recipe: prevSnapshot.recipe,
+              ingredientsForCost: ingredients,
+            }),
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save menu item.');
     } finally {
@@ -280,13 +331,44 @@ export function MenuView({
                     {formatMoney(cost, store.currency)} ({costPct}%)
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => openEditor(item)}
-                      className="text-teal-700 hover:text-teal-900 font-medium cursor-pointer"
-                    >
-                      {canEdit ? (isMy ? 'ပြင်ဆင်' : 'Configure') : (isMy ? 'ကြည့်မည်' : 'View')}
-                    </button>
+                    <div className="inline-flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditor(item)}
+                        className="text-teal-700 hover:text-teal-900 font-medium cursor-pointer"
+                      >
+                        {canEdit ? (isMy ? 'ပြင်ဆင်' : 'Configure') : (isMy ? 'ကြည့်မည်' : 'View')}
+                      </button>
+                      {canEdit && (
+                        <RiskConfirmButton
+                          variant="danger"
+                          confirmTitle={
+                            isMy
+                              ? `ဟင်းပွဲ "${item.nameMm || item.name}" ကို ဖျက်မည်လား?`
+                              : `Delete "${item.name}"?`
+                          }
+                          confirmMessage={
+                            isMy
+                              ? `SKU ${item.sku} ပါ မီနူးဟင်းပွဲနှင့် Modifier/Recipe ဆက်သွယ်မှုများကို ဖျက်ပါမည်။ ဤလုပ်ဆောင်ချက်ကို ပြန်ပြင်၍မရပါ။`
+                              : `Menu item ${item.sku} and its modifier/recipe settings will be deleted. This cannot be undone.`
+                          }
+                          confirmLabel={isMy ? 'ဖျက်မည်' : 'Delete Item'}
+                          cancelLabel={isMy ? 'မလုပ်ပါ' : 'Cancel'}
+                          undoable
+                          undoMessage={
+                            isMy ? `"${item.nameMm || item.name}" ကို ဖျက်လိုက်ပါပြီ။` : `Deleted "${item.name}".`
+                          }
+                          undoLabel={isMy ? 'ပြန်ယူမည်' : 'Undo'}
+                          onAction={() => deleteMenuItem(store.id, item.id)}
+                          onUndo={() => restoreMenuItem(store.id, item)}
+                          title={isMy ? 'ဟင်းပွဲဖျက်ရန်' : 'Delete menu item'}
+                          ariaLabel={`Delete ${item.name}`}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </RiskConfirmButton>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );
@@ -447,15 +529,27 @@ export function MenuView({
                         />
                         Multi
                       </label>
-                      <button
-                        type="button"
-                        onClick={() =>
+                      <RiskConfirmButton
+                        variant="warning"
+                        confirmTitle="Remove modifier group?"
+                        confirmMessage={`Remove "${grp.name || 'Unnamed group'}" and its ${grp.options.length} option(s) from this draft?`}
+                        confirmLabel="Remove Group"
+                        undoable
+                        undoMessage={`Removed modifier group "${grp.name || 'Unnamed group'}".`}
+                        onAction={() =>
                           setModifierGroups((prev) => prev.filter((_, i) => i !== gIdx))
+                        }
+                        onUndo={() =>
+                          setModifierGroups((prev) => {
+                            const next = [...prev];
+                            next.splice(Math.min(gIdx, next.length), 0, grp);
+                            return next;
+                          })
                         }
                         className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      </RiskConfirmButton>
                     </div>
                     {grp.options.map((opt, oIdx) => (
                       <div key={opt.id} className="flex items-center gap-2 pl-2">
@@ -611,13 +705,25 @@ export function MenuView({
                       className="w-24 px-2 py-1.5 bg-slate-50 border border-slate-200 rounded font-mono text-right"
                     />
                     <span className="w-8 text-slate-500">{row.unit}</span>
-                    <button
-                      type="button"
-                      onClick={() => setRecipe((prev) => prev.filter((_, ri) => ri !== idx))}
+                    <RiskConfirmButton
+                      variant="warning"
+                      confirmTitle="Remove recipe ingredient?"
+                      confirmMessage={`Remove ${row.qtyPerUnit}${row.unit} ${row.ingredientName} from this dish's recipe draft?`}
+                      confirmLabel="Remove Line"
+                      undoable
+                      undoMessage={`Removed ${row.ingredientName} from recipe.`}
+                      onAction={() => setRecipe((prev) => prev.filter((_, ri) => ri !== idx))}
+                      onUndo={() =>
+                        setRecipe((prev) => {
+                          const next = [...prev];
+                          next.splice(Math.min(idx, next.length), 0, row);
+                          return next;
+                        })
+                      }
                       className="text-slate-400 hover:text-red-600 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    </RiskConfirmButton>
                   </div>
                 ))}
               </div>
@@ -638,14 +744,26 @@ export function MenuView({
                 Close
               </button>
               {canEdit && (
-                <button
-                  type="button"
+                <RiskConfirmButton
+                  variant="warning"
+                  shouldConfirm={() => isFullReplaceConfig}
+                  confirmTitle={
+                    isMy ? 'ပြင်ဆင်မှုအားလုံး အစားထိုးသိမ်းမည်လား?' : 'Replace Existing Configuration?'
+                  }
+                  confirmMessage={
+                    isMy
+                      ? `"${editing.name}" ၏ ယခင် Modifier Group သို့မဟုတ် Recipe စာရင်းကို အသစ်ဖြင့် အပြည့်အစုံ အစားထိုးပါမည်။ ဖြုတ်လိုက်သော အရာများ ပျက်သွားပါမည်။`
+                      : `Saving will perform a full replace of existing modifier groups and/or recipe lines on "${editing.name}". Removed entries will be overwritten.`
+                  }
+                  confirmLabel={isMy ? 'အစားထိုး သိမ်းမည်' : 'Replace & Save'}
+                  cancelLabel={isMy ? 'မလုပ်ပါ' : 'Cancel'}
                   disabled={saving}
-                  onClick={() => void handleSaveConfig()}
+                  busy={saving}
+                  onAction={handleSaveConfig}
                   className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg cursor-pointer"
                 >
                   {saving ? 'Saving...' : 'Save Configuration'}
-                </button>
+                </RiskConfirmButton>
               )}
             </div>
           </div>

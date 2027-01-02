@@ -1,11 +1,16 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, FlaskConical, Minus, Plus, Search, Trash2, X } from 'lucide-react';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { RiskConfirmButton } from '../components/RiskConfirmButton';
+import { useUndoToast } from '../hooks/useUndoToast';
 import { formatMoney } from '../lib/format';
 import { computeRecipeCost } from '../lib/restaurant';
 import {
   adjustIngredientStock,
   deleteIngredient,
+  restoreIngredient,
   saveIngredient,
+  updateMenuItemConfig,
 } from '../services/restaurantService';
 import type { Ingredient, LanguageCode, Product, StoreSettings } from '../types/erp';
 
@@ -19,9 +24,11 @@ interface RecipesViewProps {
 
 export function RecipesView({ store, ingredients, products, lang, canEdit }: RecipesViewProps) {
   const isMy = lang === 'my';
+  const { showUndoToast } = useUndoToast();
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Ingredient | null>(null);
+  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
   const [sku, setSku] = useState('');
   const [name, setName] = useState('');
   const [nameMm, setNameMm] = useState('');
@@ -78,8 +85,8 @@ export function RecipesView({ store, ingredients, products, lang, canEdit }: Rec
     setModalOpen(true);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitIngredientSave = async () => {
+    const prevSnapshot = editing ? { ...editing } : null;
     setBusy(true);
     try {
       await saveIngredient(store.id, {
@@ -93,10 +100,41 @@ export function RecipesView({ store, ingredients, products, lang, canEdit }: Rec
         unitCost: Number(unitCost) || 0,
         category: category || undefined,
       });
+      setConfirmSaveOpen(false);
       setModalOpen(false);
+      if (prevSnapshot) {
+        showUndoToast({
+          message: `Updated ingredient "${name}".`,
+          undoLabel: isMy ? 'ပြန်ယူမည်' : 'Undo',
+          onUndo: async () => {
+            await saveIngredient(store.id, {
+              id: prevSnapshot.id,
+              sku: prevSnapshot.sku,
+              name: prevSnapshot.name,
+              nameMm: prevSnapshot.nameMm,
+              unit: prevSnapshot.unit,
+              stock: prevSnapshot.stock,
+              minStock: prevSnapshot.minStock,
+              unitCost: prevSnapshot.unitCost,
+              category: prevSnapshot.category,
+              supplierName: prevSnapshot.supplierName,
+              isActive: prevSnapshot.isActive,
+            });
+          },
+        });
+      }
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (editing) {
+      setConfirmSaveOpen(true);
+      return;
+    }
+    await commitIngredientSave();
   };
 
   return (
@@ -204,21 +242,38 @@ export function RecipesView({ store, ingredients, products, lang, canEdit }: Rec
                     )}
                   </td>
                   {canEdit && (
-                    <td className="px-4 py-3 text-right space-x-2">
-                      <button
-                        type="button"
-                        onClick={() => openModal(ing)}
-                        className="text-teal-700 hover:underline font-medium cursor-pointer"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteIngredient(store.id, ing.id)}
-                        className="text-slate-400 hover:text-red-600 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5 inline" />
-                      </button>
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openModal(ing)}
+                          className="text-teal-700 hover:underline font-medium cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <RiskConfirmButton
+                          variant="danger"
+                          confirmTitle={`Delete ingredient "${ing.name}"?`}
+                          confirmMessage={(() => {
+                            const linkedCount = products.filter((p) =>
+                              (p.recipe ?? []).some((r) => r.ingredientId === ing.id),
+                            ).length;
+                            return linkedCount > 0
+                              ? `${ing.sku} is linked to ${linkedCount} dish recipe(s). Deleting it cannot be undone.`
+                              : `Delete ${ing.sku} (${ing.stock} ${ing.unit} on hand)? This cannot be undone.`;
+                          })()}
+                          confirmLabel="Delete Ingredient"
+                          undoable
+                          undoMessage={`Deleted ingredient "${ing.name}".`}
+                          onAction={() => deleteIngredient(store.id, ing.id)}
+                          onUndo={() => restoreIngredient(store.id, ing)}
+                          title={`Delete ${ing.name}`}
+                          ariaLabel={`Delete ${ing.name}`}
+                          className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 inline" />
+                        </RiskConfirmButton>
+                      </div>
                     </td>
                   )}
                 </tr>
@@ -252,10 +307,49 @@ export function RecipesView({ store, ingredients, products, lang, canEdit }: Rec
                     <span>{dish.name}</span>
                     <span className="font-mono text-teal-800">{margin}% margin</span>
                   </div>
-                  <div className="text-[11px] text-slate-500">
-                    {(dish.recipe ?? [])
-                      .map((r) => `${r.qtyPerUnit}${r.unit} ${r.ingredientName}`)
-                      .join(' · ')}
+                  <div className="space-y-1">
+                    {(dish.recipe ?? []).map((r, lineIdx) => {
+                      const prevRecipe = (dish.recipe ?? []).map((x) => ({ ...x }));
+                      const nextRecipe = prevRecipe.filter((_, idx) => idx !== lineIdx);
+                      return (
+                        <div
+                          key={`${dish.id}_${r.ingredientId}_${lineIdx}`}
+                          className="flex items-center justify-between gap-2 text-[11px] text-slate-600"
+                        >
+                          <span>
+                            {r.qtyPerUnit}
+                            {r.unit} {r.ingredientName}
+                          </span>
+                          {canEdit && (
+                            <RiskConfirmButton
+                              variant="danger"
+                              confirmTitle={`Remove ${r.ingredientName} from ${dish.name}?`}
+                              confirmMessage={`This removes ${r.qtyPerUnit}${r.unit} ${r.ingredientName} from the auto-deduct recipe and recomputes food cost. This cannot be undone.`}
+                              confirmLabel="Remove Line"
+                              undoable
+                              undoMessage={`Removed ${r.ingredientName} from ${dish.name}.`}
+                              onAction={() =>
+                                updateMenuItemConfig(store.id, dish.id, {
+                                  recipe: nextRecipe,
+                                  ingredientsForCost: ingredients,
+                                })
+                              }
+                              onUndo={() =>
+                                updateMenuItemConfig(store.id, dish.id, {
+                                  recipe: prevRecipe,
+                                  ingredientsForCost: ingredients,
+                                })
+                              }
+                              title={`Remove ${r.ingredientName}`}
+                              ariaLabel={`Remove ${r.ingredientName} from ${dish.name}`}
+                              className="p-0.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </RiskConfirmButton>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -310,6 +404,18 @@ export function RecipesView({ store, ingredients, products, lang, canEdit }: Rec
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={confirmSaveOpen && Boolean(editing)}
+        title={`Overwrite ingredient "${editing?.name ?? ''}"?`}
+        message={`This replaces existing SKU, unit (${editing?.unit ?? ''} → ${unit}), stock (${editing?.stock ?? 0} → ${stock}), min stock, and cost settings on this ingredient.`}
+        confirmLabel="Replace & Save"
+        variant="warning"
+        busy={busy}
+        onConfirm={commitIngredientSave}
+        onCancel={() => {
+          if (!busy) setConfirmSaveOpen(false);
+        }}
+      />
     </div>
   );
 }

@@ -259,27 +259,44 @@ export function RestaurantBulkImportView({
   const handleCommit = async () => {
     if (!validation || !validation.ok || rawRows.length === 0 || readOnly) return;
 
-    if (activeTab === 'modifiers' || activeTab === 'recipes') {
-      const targetCount =
+    const isFullReplace = activeTab === 'modifiers' || activeTab === 'recipes';
+    const targetCount =
+      activeTab === 'recipes'
+        ? groupRecipesByDish(validation.normalized as NormalizedRecipeRow[]).length
+        : validation.normalized.length;
+    const warningCount = validation.warnings.length;
+    const previewSummary =
+      activeTab === 'recipes'
+        ? `replace=${targetCount} dish(es), lines=${rawRows.length}, warnings=${warningCount}`
+        : activeTab === 'modifiers'
+          ? `replace=${targetCount} dish(es), warnings=${warningCount}`
+          : `mode=${updateExisting ? 'create+update' : 'create-only'}, rows=${targetCount}, warnings=${warningCount}`;
+
+    const check = await confirmAction({
+      severity: 'warning',
+      title: isFullReplace
+        ? `Full-Replace ${meta.label}?`
+        : `Commit ${targetCount} ${meta.label} Row${targetCount === 1 ? '' : 's'}?`,
+      description: isFullReplace
+        ? `This will replace the entire ${activeTab === 'recipes' ? 'recipe array (and recompute lastCost)' : 'modifierGroups array'} on ${targetCount} dish(es). Any omitted entries on those dishes will be removed. Review your preview before continuing.`
+        : updateExisting
+          ? `This will create new ${meta.label.toLowerCase()} records and overwrite matching existing SKUs across ${targetCount} row(s)${warningCount > 0 ? ` (${warningCount} warning(s))` : ''}.`
+          : `This will write ${targetCount} new ${meta.label.toLowerCase()} row(s) to Firestore${warningCount > 0 ? ` (${warningCount} warning(s))` : ''}. Existing SKUs will be skipped.`,
+      target: fileName || `${targetCount} ${meta.label.toLowerCase()} target(s)`,
+      action:
         activeTab === 'recipes'
-          ? groupRecipesByDish(validation.normalized as NormalizedRecipeRow[]).length
-          : validation.normalized.length;
-      const check = await confirmAction({
-        severity: 'warning',
-        title: `Full-Replace ${meta.label}?`,
-        description: `This will replace the entire ${activeTab === 'recipes' ? 'recipe array (and recompute lastCost)' : 'modifierGroups array'} on ${targetCount} dish(es). Any omitted entries on those dishes will be removed.`,
-        target: fileName || `${targetCount} ${meta.label.toLowerCase()} target(s)`,
-        action:
-          activeTab === 'recipes'
-            ? 'BULK_IMPORT_RECIPES_REPLACE'
-            : 'BULK_IMPORT_MODIFIERS_REPLACE',
-        entity: 'product',
-        storeId: store.id,
-        beforeAfter: `replace=${targetCount} dish(es), rows=${rawRows.length}`,
-        confirmLabel: `Replace ${meta.label}`,
-      });
-      if (!check.confirmed) return;
-    }
+          ? 'BULK_IMPORT_RECIPES_REPLACE'
+          : activeTab === 'modifiers'
+            ? 'BULK_IMPORT_MODIFIERS_REPLACE'
+            : activeTab === 'menu'
+              ? 'BULK_IMPORT_MENU_COMMIT'
+              : 'BULK_IMPORT_INGREDIENTS_COMMIT',
+      entity: activeTab === 'ingredients' ? 'ingredient' : 'product',
+      storeId: store.id,
+      beforeAfter: previewSummary,
+      confirmLabel: isFullReplace ? `Replace ${meta.label}` : `Commit ${meta.label}`,
+    });
+    if (!check.confirmed) return;
 
     setCommitting(true);
     setCommitError('');

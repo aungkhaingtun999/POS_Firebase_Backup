@@ -953,6 +953,129 @@ export async function deleteIngredient(storeId: string, ingredientId: string): P
   }
 }
 
+/**
+ * Restores a cancelled KDS ticket to its exact pre-cancel status, items, paidStatus, and table link.
+ * Used by the 5-second Undo toast after cancelling a kitchen ticket.
+ */
+export async function restoreKitchenOrder(
+  storeId: string,
+  snapshot: KitchenOrder,
+): Promise<void> {
+  const cleanStoreId = assertTenantScope(storeId);
+  const nowMs = Date.now();
+  const batch = writeBatch(db);
+  const orderPatch: Record<string, unknown> = {
+    items: snapshot.items,
+    status: snapshot.status,
+    paidStatus: snapshot.paidStatus || 'unpaid',
+    closedAtMs: snapshot.closedAtMs ?? 0,
+    updatedAtMs: nowMs,
+    updatedAt: serverTimestamp(),
+  };
+  batch.update(doc(subCol(cleanStoreId, 'kitchenOrders'), snapshot.id), orderPatch);
+  if (snapshot.tableId) {
+    batch.update(doc(subCol(cleanStoreId, 'tables'), snapshot.tableId), {
+      status: 'occupied',
+      activeOrderId: snapshot.id,
+      activeGuestCount: snapshot.guestCount ?? 1,
+      occupiedSinceMs: snapshot.createdAtMs || nowMs,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  try {
+    await commitOfflineSafe(batch.commit(), `Undo cancel KDS ${snapshot.orderNo}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `stores/${cleanStoreId}/kitchenOrders/${snapshot.id}`);
+  }
+}
+
+/**
+ * Restores a deleted ingredient using its ORIGINAL document ID so linked dish recipes remain valid.
+ */
+export async function restoreIngredient(
+  storeId: string,
+  snapshot: Ingredient,
+): Promise<void> {
+  const cleanStoreId = assertTenantScope(storeId);
+  const ref = doc(subCol(cleanStoreId, 'ingredients'), snapshot.id);
+  const payload = stripUndefined({
+    ownerId: cleanStoreId,
+    sku: snapshot.sku.trim().toUpperCase().slice(0, 48),
+    name: snapshot.name.trim().slice(0, 100),
+    nameMm: snapshot.nameMm?.trim().slice(0, 120),
+    unit: snapshot.unit.trim().slice(0, 24) || 'g',
+    stock: Math.max(-1_000_000, Number(snapshot.stock) || 0),
+    minStock: Math.max(0, Number(snapshot.minStock) || 0),
+    unitCost: Math.max(0, Number(snapshot.unitCost) || 0),
+    supplierName: snapshot.supplierName?.trim().slice(0, 100),
+    category: snapshot.category?.trim().slice(0, 60),
+    isActive: snapshot.isActive ?? true,
+    createdAt: snapshot.createdAt ?? serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await commitOfflineSafe(setDoc(ref, payload), `Restore ingredient ${snapshot.name}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, ref.path);
+  }
+}
+
+export async function deleteMenuItem(storeId: string, productId: string): Promise<void> {
+  const cleanStoreId = assertTenantScope(storeId);
+  const ref = doc(subCol(cleanStoreId, 'products'), productId);
+  try {
+    await commitOfflineSafe(deleteDoc(ref), `Delete menu item ${productId}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, ref.path);
+  }
+}
+
+/**
+ * Restores a deleted menu item with its original Firestore document ID and embedded config.
+ */
+export async function restoreMenuItem(storeId: string, snapshot: Product): Promise<void> {
+  const cleanStoreId = assertTenantScope(storeId);
+  const ref = doc(subCol(cleanStoreId, 'products'), snapshot.id);
+  const payload = stripUndefined({
+    ownerId: cleanStoreId,
+    sku: snapshot.sku,
+    barcode: snapshot.barcode,
+    name: snapshot.name,
+    nameMm: snapshot.nameMm,
+    categoryId: snapshot.categoryId,
+    unit: snapshot.unit,
+    retailPrice: snapshot.retailPrice,
+    wholesalePrice: snapshot.wholesalePrice,
+    lastCost: snapshot.lastCost,
+    stock: snapshot.stock,
+    minStock: snapshot.minStock,
+    imageUrl: snapshot.imageUrl,
+    brand: snapshot.brand,
+    batchNo: snapshot.batchNo,
+    mfgDate: snapshot.mfgDate,
+    expiryDate: snapshot.expiryDate,
+    location: snapshot.location,
+    supplierName: snapshot.supplierName,
+    description: snapshot.description,
+    isActive: snapshot.isActive,
+    itemType: snapshot.itemType ?? 'menu',
+    variants: snapshot.variants,
+    station: snapshot.station,
+    course: snapshot.course,
+    allergens: snapshot.allergens,
+    prepTimeMinutes: snapshot.prepTimeMinutes,
+    modifierGroups: snapshot.modifierGroups,
+    recipe: snapshot.recipe,
+    createdAt: snapshot.createdAt ?? serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await commitOfflineSafe(setDoc(ref, payload), `Restore menu item ${snapshot.name}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, ref.path);
+  }
+}
+
 export async function updateMenuItemConfig(
   storeId: string,
   productId: string,

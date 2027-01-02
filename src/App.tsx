@@ -55,6 +55,7 @@ import {
 import { AppLockModal } from './components/AppLockModal';
 import { AuthGate } from './components/AuthGate';
 import { CriticalActionProvider } from './components/CriticalActionModal';
+import { UndoToastProvider } from './hooks/useUndoToast';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { IdleWarningModal } from './components/IdleWarningModal';
 import { OperatorSwitchModal } from './components/OperatorSwitchModal';
@@ -2646,6 +2647,7 @@ function NexoraWorkspace() {
 
   return (
     <ReadOnlyProvider value={isOwnerReadOnly}>
+    <UndoToastProvider>
     <CriticalActionProvider lang={lang}>
     <div className="min-h-screen bg-[#F7F8FA] flex">
       {/* Desktop Sidebar */}
@@ -3341,6 +3343,7 @@ function NexoraWorkspace() {
       )}
     </div>
     </CriticalActionProvider>
+    </UndoToastProvider>
     </ReadOnlyProvider>
   );
 }

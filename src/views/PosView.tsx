@@ -30,9 +30,12 @@ import {
 import { QRCodeSVG } from 'qrcode.react';
 import { ApprovalPinModal } from '../components/ApprovalPinModal';
 import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useCriticalAction } from '../components/CriticalActionModal';
 import { CustomerDisplayPairModal } from '../components/CustomerDisplayPairModal';
 import { PaymentGatewayModal } from '../components/PaymentGatewayModal';
+import { RiskConfirmButton } from '../components/RiskConfirmButton';
+import { useUndoToast } from '../hooks/useUndoToast';
 import {
   PhoneScannerPairModal,
   type RecentRemoteScan,
@@ -50,6 +53,7 @@ import {
 import {
   buildApprovalDiffRows,
   evaluateCartApproval,
+  isSelfApproval,
   parseApprovalPayload,
   resolveApprovalPolicy,
   type DiscountPayloadSnapshot,
@@ -104,7 +108,7 @@ import { offlineQueue, type OfflineQueueStats } from '../lib/offlineQueue';
 import { createDoubleTapGuard, generateIdempotencyKey } from '../lib/resilience';
 import { evaluateProductPrice } from '../lib/pricingEngine';
 import { useReadOnly } from '../lib/readOnly';
-import { recordInlinePinApproval } from '../services/approvalService';
+import { getCheckerCandidates, recordInlinePinApproval } from '../services/approvalService';
 import { completeSale, logPosModeSwitchAudit, type CheckoutCartLine } from '../services/erpService';
 import type {
   ApprovalActionType,
@@ -238,6 +242,7 @@ export function PosView({
   onSaleCompleted,
 }: PosViewProps) {
   const confirmAction = useCriticalAction();
+  const { showUndoToast } = useUndoToast();
   const readOnly = useReadOnly();
   const { images: localImages } = useLocalProductImages(store.id);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -366,6 +371,19 @@ export function PosView({
     severity: 'warning' | 'critical';
     summary: string;
     cartId: string;
+  } | null>(null);
+  const [voidConfirmOpen, setVoidConfirmOpen] = useState(false);
+  const [voidPinModal, setVoidPinModal] = useState<{
+    cartId: string;
+    itemCount: number;
+    snapshot: {
+      cart: { product: Product; qty: number; manualDiscount: number; overridePrice?: number }[];
+      orderDiscount: number;
+      orderDiscountType: DiscountType;
+      cashReceivedInput: string;
+      paymentRef: string;
+      pricingTier: PricingTier;
+    };
   } | null>(null);
   const [heldOrders, setHeldOrders] = useState<HeldOrder[]>(() => {
     try {
@@ -1653,28 +1671,7 @@ export function PosView({
       },
       'pos.void': () => {
         if (cart.length > 0) {
-          void confirmAction({
-            severity: 'warning',
-            title: lang === 'my' ? 'လက်ရှိအော်ဒါကို ပယ်ဖျက်မည်လား?' : 'Void Current Order?',
-            description:
-              lang === 'my'
-                ? 'လက်ရှိ Cart ထဲရှိ ပစ္စည်းအားလုံးကို ရှင်းလင်းပယ်ဖျက်ပါမည်။'
-                : 'This clears all items in the active cart. To void a completed invoice, clear cart first and press F9 again.',
-            target: `Active Cart (${cart.length} items)`,
-            action: 'pos_void_cart',
-            entity: 'cart',
-            storeId: store.id,
-            confirmLabel: lang === 'my' ? 'ပယ်ဖျက်မည်' : 'Void Order',
-            minCommentLength: 0,
-          }).then((res) => {
-            if (res.confirmed) {
-              setCart([]);
-              setOrderDiscount(0);
-              setCashReceivedInput('');
-              setPaymentRef('');
-              resetToRetailMode();
-            }
-          });
+          setVoidConfirmOpen(true);
         } else if (onNavigateSales) {
           onNavigateSales();
         }
@@ -2256,19 +2253,56 @@ export function PosView({
                 <PauseCircle className="w-3.5 h-3.5" />
                 <span>Hold</span>
               </button>
-              <button
-                onClick={() => {
+              <RiskConfirmButton
+                variant="danger"
+                shouldConfirm={() => cart.length > 0}
+                confirmTitle={
+                  lang === 'my'
+                    ? `Cart ထဲရှိ ပစ္စည်း ${cart.length} မျိုးကို ရှင်းလင်းမည်လား?`
+                    : `Clear ${cart.length} item${cart.length === 1 ? '' : 's'} from cart?`
+                }
+                confirmMessage={
+                  lang === 'my'
+                    ? 'လက်ရှိ အော်ဒါထဲမှ ပစ္စည်းများနှင့် လျှော့ဈေးများအားလုံး ဖျက်သိမ်းသွားပါမည်။'
+                    : 'All items, discounts, and payment inputs in the active cart will be removed.'
+                }
+                confirmLabel={lang === 'my' ? 'ရှင်းလင်းမည်' : 'Clear Cart'}
+                cancelLabel={lang === 'my' ? 'မလုပ်ပါ' : 'Keep Cart'}
+                onAction={() => {
+                  const snapshot = {
+                    cart: cart.map((l) => ({ ...l })),
+                    orderDiscount,
+                    orderDiscountType,
+                    cashReceivedInput,
+                    paymentRef,
+                    pricingTier,
+                  };
                   setCart([]);
                   setOrderDiscount(0);
                   setCashReceivedInput('');
                   setPaymentRef('');
                   resetToRetailMode();
+                  showUndoToast({
+                    message:
+                      lang === 'my'
+                        ? `Cart (${snapshot.cart.length} မျိုး) ရှင်းလင်းလိုက်ပါပြီ။`
+                        : `Cart cleared (${snapshot.cart.length} item${snapshot.cart.length === 1 ? '' : 's'}).`,
+                    undoLabel: lang === 'my' ? 'ပြန်ယူမည်' : 'Undo',
+                    onUndo: () => {
+                      setCart(snapshot.cart);
+                      setOrderDiscount(snapshot.orderDiscount);
+                      setOrderDiscountType(snapshot.orderDiscountType);
+                      setCashReceivedInput(snapshot.cashReceivedInput);
+                      setPaymentRef(snapshot.paymentRef);
+                      setPricingTier(snapshot.pricingTier);
+                    },
+                  });
                 }}
                 title={withShortcutTooltip('New sale / Clear cart', 'pos.newSale')}
                 className="text-xs text-slate-500 hover:text-red-700 transition-colors cursor-pointer"
               >
                 {t(lang, 'pos.clearCart')}
-              </button>
+              </RiskConfirmButton>
             </div>
           )}
         </div>
@@ -3405,6 +3439,145 @@ export function PosView({
             setNotice(`Pending Approval submitted (${cartApprovalModal.actionType}). Order held for resume.`);
           }}
           onClose={() => setCartApprovalModal(null)}
+        />
+      )}
+
+      <ConfirmDialog
+        open={voidConfirmOpen}
+        title={lang === 'my' ? 'လက်ရှိအော်ဒါကို ပယ်ဖျက်မည်လား?' : 'Void Current Order?'}
+        message={
+          lang === 'my'
+            ? `လက်ရှိ Cart (${cart.length} မျိုး) ကို ပယ်ဖျက်ပါမည်။ အတည်ပြုပြီးပါက Owner/Manager PIN လိုအပ်နိုင်ပါသည်။`
+            : `This voids the active cart (${cart.length} item${cart.length === 1 ? '' : 's'}). Owner/Manager PIN verification is required when configured. To void/refund a completed invoice, clear the cart and press F9 again.`
+        }
+        confirmLabel={lang === 'my' ? 'ဆက်လက် ပယ်ဖျက်မည်' : 'Continue to Void'}
+        cancelLabel={lang === 'my' ? 'မလုပ်ပါ' : 'Cancel'}
+        variant="danger"
+        onConfirm={async () => {
+          setVoidConfirmOpen(false);
+          const snapshot = {
+            cart: cart.map((l) => ({ ...l })),
+            orderDiscount,
+            orderDiscountType,
+            cashReceivedInput,
+            paymentRef,
+            pricingTier,
+          };
+          const hasEligibleChecker =
+            Boolean(maker && activeWarehouse) &&
+            getCheckerCandidates(store, members).some(
+              (c) => !isSelfApproval(maker!.userId, c.userId),
+            );
+          if (hasEligibleChecker) {
+            setVoidPinModal({
+              cartId: `void_${Date.now().toString(36)}`,
+              itemCount: snapshot.cart.length,
+              snapshot,
+            });
+            return;
+          }
+          const res = await confirmAction({
+            severity: 'critical',
+            title: lang === 'my' ? 'Void အတည်ပြုချက်' : 'Confirm Order Void',
+            description:
+              lang === 'my'
+                ? 'ပယ်ဖျက်ရသည့် အကြောင်းအရင်းကို ရေးသားအတည်ပြုပါ။'
+                : 'No separate Manager/Owner PIN checker is configured on this store. Confirm void with a brief audit note.',
+            target: `Active Cart (${snapshot.cart.length} items)`,
+            action: 'pos_void_cart',
+            entity: 'cart',
+            storeId: store.id,
+            confirmLabel: lang === 'my' ? 'ပယ်ဖျက်မည်' : 'Void Order',
+            minCommentLength: 3,
+          });
+          if (!res.confirmed) return;
+          setCart([]);
+          setOrderDiscount(0);
+          setCashReceivedInput('');
+          setPaymentRef('');
+          resetToRetailMode();
+          showUndoToast({
+            message:
+              lang === 'my'
+                ? `အော်ဒါ (${snapshot.cart.length} မျိုး) ပယ်ဖျက်လိုက်ပါပြီ။`
+                : `Order voided (${snapshot.cart.length} item${snapshot.cart.length === 1 ? '' : 's'}).`,
+            undoLabel: lang === 'my' ? 'ပြန်ယူမည်' : 'Undo',
+            onUndo: () => {
+              setCart(snapshot.cart);
+              setOrderDiscount(snapshot.orderDiscount);
+              setOrderDiscountType(snapshot.orderDiscountType);
+              setCashReceivedInput(snapshot.cashReceivedInput);
+              setPaymentRef(snapshot.paymentRef);
+              setPricingTier(snapshot.pricingTier);
+            },
+          });
+        }}
+        onCancel={() => setVoidConfirmOpen(false)}
+      />
+
+      {voidPinModal && maker && activeWarehouse && (
+        <ApprovalPinModal
+          store={store}
+          members={members}
+          maker={maker}
+          branchId={activeWarehouse.id}
+          actionType="VOID"
+          entityType="cart"
+          entityId={voidPinModal.cartId}
+          entityRef={activeCustomer?.name || 'Walk-in'}
+          summary={`Void active POS cart (${voidPinModal.itemCount} item(s))`}
+          payloadJson={JSON.stringify({
+            itemCount: voidPinModal.itemCount,
+            pricingTier: voidPinModal.snapshot.pricingTier,
+          })}
+          reasons={['Owner/Manager PIN required to void active POS order.']}
+          severity="critical"
+          diffRows={[]}
+          allowQueue={false}
+          onApprovedByPin={async (checker, finalReason, checkerNote) => {
+            await recordInlinePinApproval({
+              store,
+              branchId: activeWarehouse.id,
+              actionType: 'VOID',
+              entityType: 'cart',
+              entityId: voidPinModal.cartId,
+              entityRef: activeCustomer?.name || 'Walk-in',
+              summary: `Void active POS cart (${voidPinModal.itemCount} item(s))`,
+              payloadJson: JSON.stringify({
+                itemCount: voidPinModal.itemCount,
+                pricingTier: voidPinModal.snapshot.pricingTier,
+              }),
+              reason: finalReason,
+              maker,
+              checker,
+              checkerNote,
+              markExecuted: true,
+            });
+            const snap = voidPinModal.snapshot;
+            setVoidPinModal(null);
+            setCart([]);
+            setOrderDiscount(0);
+            setCashReceivedInput('');
+            setPaymentRef('');
+            resetToRetailMode();
+            showUndoToast({
+              message:
+                lang === 'my'
+                  ? `အော်ဒါ (${snap.cart.length} မျိုး) ပယ်ဖျက်လိုက်ပါပြီ။`
+                  : `Order voided (${snap.cart.length} item${snap.cart.length === 1 ? '' : 's'}).`,
+              undoLabel: lang === 'my' ? 'ပြန်ယူမည်' : 'Undo',
+              onUndo: () => {
+                setCart(snap.cart);
+                setOrderDiscount(snap.orderDiscount);
+                setOrderDiscountType(snap.orderDiscountType);
+                setCashReceivedInput(snap.cashReceivedInput);
+                setPaymentRef(snap.paymentRef);
+                setPricingTier(snap.pricingTier);
+              },
+            });
+          }}
+          onSubmittedToQueue={() => setVoidPinModal(null)}
+          onClose={() => setVoidPinModal(null)}
         />
       )}
       {cfdPairOpen && (

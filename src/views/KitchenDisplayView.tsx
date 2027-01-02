@@ -4,9 +4,12 @@ import {
   ChefHat,
   Clock,
   Flame,
+  MoreVertical,
   RotateCcw,
   XCircle,
 } from 'lucide-react';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { useUndoToast } from '../hooks/useUndoToast';
 import {
   formatWaitDuration,
   getWaitSeverity,
@@ -16,6 +19,7 @@ import {
   ORDER_TYPE_LABELS,
 } from '../lib/restaurant';
 import {
+  restoreKitchenOrder,
   toggleKitchenOrderItemStatus,
   updateKitchenOrderStatus,
 } from '../services/restaurantService';
@@ -34,9 +38,13 @@ interface KitchenDisplayViewProps {
 
 export function KitchenDisplayView({ storeId, orders, lang }: KitchenDisplayViewProps) {
   const isMy = lang === 'my';
+  const { showUndoToast } = useUndoToast();
   const [stationFilter, setStationFilter] = useState<'all' | KitchenStation>('all');
   const [showServed, setShowServed] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<KitchenOrder | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Tick local wait-time display every 10 seconds with zero Firestore reads
@@ -44,6 +52,14 @@ export function KitchenDisplayView({ storeId, orders, lang }: KitchenDisplayView
     const id = setInterval(() => setNowMs(Date.now()), 10000);
     return () => clearInterval(id);
   }, []);
+
+  // Close ticket overflow menu when clicking outside
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handleOutside = () => setOpenMenuId(null);
+    window.addEventListener('click', handleOutside);
+    return () => window.removeEventListener('click', handleOutside);
+  }, [openMenuId]);
 
   const visibleOrders = useMemo(() => {
     return orders
@@ -82,6 +98,31 @@ export function KitchenDisplayView({ storeId, orders, lang }: KitchenDisplayView
         stationFilter === 'all' ? undefined : stationFilter,
       );
     } finally {
+      setBusyId(null);
+    }
+  };
+
+  const confirmCancelTicket = async () => {
+    if (!cancelTarget) return;
+    const target = cancelTarget;
+    const snapshot: KitchenOrder = {
+      ...target,
+      items: target.items.map((i) => ({ ...i })),
+    };
+    setCancelling(true);
+    setBusyId(target.id);
+    try {
+      await updateKitchenOrderStatus(storeId, target, 'cancelled');
+      setCancelTarget(null);
+      showUndoToast({
+        message: isMy
+          ? `မှာစာ ${target.orderNo} ကို ပယ်ဖျက်လိုက်ပါပြီ။`
+          : `Ticket ${target.orderNo} cancelled.`,
+        undoLabel: isMy ? 'ပြန်ယူမည်' : 'Undo',
+        onUndo: () => restoreKitchenOrder(storeId, snapshot),
+      });
+    } finally {
+      setCancelling(false);
       setBusyId(null);
     }
   };
@@ -217,14 +258,43 @@ export function KitchenDisplayView({ storeId, orders, lang }: KitchenDisplayView
                       {order.externalOrderRef ? ` · #${order.externalOrderRef}` : ''}
                     </div>
                   </div>
-                  <div className="text-right shrink-0 tabular-nums">
-                    <div className="inline-flex items-center gap-1 text-xs font-semibold">
-                      <Clock className="w-3.5 h-3.5" />
-                      <span>{formatWaitDuration(order.createdAtMs, nowMs)}</span>
+                  <div className="flex items-start gap-1.5 shrink-0">
+                    <div className="text-right tabular-nums">
+                      <div className="inline-flex items-center gap-1 text-xs font-semibold">
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>{formatWaitDuration(order.createdAtMs, nowMs)}</span>
+                      </div>
+                      <div className="text-[10px] uppercase tracking-wide opacity-90">
+                        {isMy ? meta.labelMm : meta.label}
+                      </div>
                     </div>
-                    <div className="text-[10px] uppercase tracking-wide opacity-90">
-                      {isMy ? meta.labelMm : meta.label}
-                    </div>
+                    {order.status !== 'served' && (
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          aria-label={isMy ? 'အခြားလုပ်ဆောင်ချက်များ' : 'More ticket actions'}
+                          onClick={() => setOpenMenuId((cur) => (cur === order.id ? null : order.id))}
+                          className="p-1 rounded-md text-white/85 hover:text-white hover:bg-white/15 cursor-pointer"
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
+                        {openMenuId === order.id && (
+                          <div className="absolute right-0 mt-1 w-44 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-20">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                setCancelTarget(order);
+                              }}
+                              className="w-full px-3 py-2 text-left text-xs font-medium text-red-700 hover:bg-red-50 flex items-center gap-2 cursor-pointer"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>{isMy ? 'မှာစာ ပယ်ဖျက်မည်' : 'Cancel Ticket'}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -291,27 +361,16 @@ export function KitchenDisplayView({ storeId, orders, lang }: KitchenDisplayView
                   )}
                 </div>
 
-                {order.status !== 'served' && (
+                {order.status !== 'served' && meta.next && (
                   <div className="px-3.5 py-3 border-t border-slate-100 bg-slate-50 flex items-center gap-2">
-                    {meta.next && (
-                      <button
-                        type="button"
-                        disabled={busyId === order.id}
-                        onClick={() => void advanceOrder(order, meta.next!)}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg cursor-pointer"
-                      >
-                        <Flame className="w-3.5 h-3.5" />
-                        <span>{meta.nextLabel}</span>
-                      </button>
-                    )}
                     <button
                       type="button"
                       disabled={busyId === order.id}
-                      onClick={() => void advanceOrder(order, 'cancelled')}
-                      title="Cancel Ticket"
-                      className="p-2 text-slate-500 hover:text-red-700 border border-slate-200 hover:border-red-200 bg-white rounded-lg cursor-pointer"
+                      onClick={() => void advanceOrder(order, meta.next!)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg cursor-pointer"
                     >
-                      <XCircle className="w-4 h-4" />
+                      <Flame className="w-3.5 h-3.5" />
+                      <span>{meta.nextLabel}</span>
                     </button>
                   </div>
                 )}
@@ -320,6 +379,32 @@ export function KitchenDisplayView({ storeId, orders, lang }: KitchenDisplayView
           })}
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        title={
+          cancelTarget
+            ? isMy
+              ? `မှာစာ ${cancelTarget.orderNo} ကို ပယ်ဖျက်မည်လား?`
+              : `Cancel Ticket ${cancelTarget.orderNo}?`
+            : ''
+        }
+        message={
+          cancelTarget
+            ? isMy
+              ? `မှာစာ ${cancelTarget.orderNo}${cancelTarget.tableName ? ` (${cancelTarget.tableName})` : ''} ကို မီးဖိုချောင်မှ ဖယ်ရှားပြီး စားပွဲကို လွတ်လပ်အောင် ပြန်ထားပါမည်။ ဤလုပ်ဆောင်ချက်ကို ပြန်ပြင်၍မရပါ။`
+              : `Ticket ${cancelTarget.orderNo}${cancelTarget.tableName ? ` (${cancelTarget.tableName})` : ''} will be removed from KDS and its table freed. This cannot be undone.`
+            : ''
+        }
+        confirmLabel={isMy ? 'မှာစာ ပယ်ဖျက်မည်' : 'Cancel Ticket'}
+        cancelLabel={isMy ? 'မလုပ်ပါ' : 'Keep Ticket'}
+        variant="danger"
+        busy={cancelling}
+        onConfirm={confirmCancelTicket}
+        onCancel={() => {
+          if (!cancelling) setCancelTarget(null);
+        }}
+      />
     </div>
   );
 }
